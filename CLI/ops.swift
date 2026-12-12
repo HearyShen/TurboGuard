@@ -111,7 +111,7 @@ func opInstall() {
     loadDaemon()
     say("""
 \n安装完成 ✓
-  - CLI:      \(cliPath)（turboguard status/disable/enable/auto）
+  - CLI:      \(cliPath)（turboguard status/disable/enable/auto-disable）
   - 菜单栏:   \(appPath)（从 Launchpad 打开）
   - 日志:     \(logFile)
 下一步：从 Launchpad 打开 TurboGuard，并关闭 Turbo Boost Switcher 的 "Open at Login"。
