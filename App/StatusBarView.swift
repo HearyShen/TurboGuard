@@ -12,7 +12,7 @@ struct StatusBarView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(service.state.kextLoaded ? "睿频已禁用" : "睿频开启")
                         .font(.system(size: 13, weight: .medium))
-                    Text("\(service.state.cpu) · \(service.lastMessage)")
+                    Text(service.state.cpu)
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
@@ -22,7 +22,7 @@ struct StatusBarView: View {
 
             Divider()
 
-            Button("重新禁用睿频") {
+            Button("禁用睿频") {
                 Task { await service.send("reload") }
             }
             Button("恢复睿频") {
