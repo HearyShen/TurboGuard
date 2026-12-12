@@ -31,13 +31,9 @@ struct StatusBarView: View {
 
             Divider()
 
-            Toggle("开机自动禁用", isOn: Binding(
-                get: { service.state.autoBoot },
-                set: { v in Task { await service.send(v ? "set-autoboot on" : "set-autoboot off") } }
-            ))
-            Toggle("唤醒后自动禁用", isOn: Binding(
-                get: { service.state.autoWake },
-                set: { v in Task { await service.send(v ? "set-autowake on" : "set-autowake off") } }
+            Toggle("自动禁用睿频", isOn: Binding(
+                get: { service.state.autoDisable },
+                set: { v in Task { await service.send(v ? "set-auto on" : "set-auto off") } }
             ))
 
             Divider()

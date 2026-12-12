@@ -17,7 +17,7 @@ Turbo Boost Switcher 可以免费禁用睿频，但无法自动介入，需要�
                     │ 命令文件
                     ▼
 Root 守护进程（LaunchDaemon，常驻）
-  ├─ 轮询命令：disable / enable / reload / status / set-autoboot / set-autowake
+  ├─ 轮询命令：disable / enable / reload / status / set-auto
   ├─ 开机延迟 120s 后重载 KEXT
   ├─ 唤醒延迟 20s 后重载 KEXT
   └─ 执行 kmutil load/unload com.rugarciap.DisableTurboBoost
@@ -54,8 +54,7 @@ open build/TurboGuard.app   # 启动菜单栏程序
   - 当前状态（CPU 型号）
   - 禁用睿频
   - 恢复睿频
-  - 开机自动禁用（开关）
-  - 唤醒后自动禁用（开关）
+  - 自动禁用睿频（开关，控制开机与唤醒两个时刻）
   - 查看日志
   - 从菜单栏退出（仅关闭显示，daemon 与睿频禁用不受影响）
 

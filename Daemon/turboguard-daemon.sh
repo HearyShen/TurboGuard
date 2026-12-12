@@ -19,26 +19,30 @@ BOOT_DELAY=120
 WAKE_DELAY=20
 POLL_INTERVAL=10
 CMD_INTERVAL=1
-AUTO_BOOT=1
-AUTO_WAKE=1
+AUTO_DISABLE=1
 
 log(){ /bin/echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*" >> "$LOG"; }
 err(){ /bin/echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*" >> "$ERRLOG"; }
 loaded(){ /usr/bin/kmutil showloaded 2>/dev/null | /usr/bin/grep -Fq "$KEXT_ID"; }
 
 read_config(){
-  AUTO_BOOT=1; AUTO_WAKE=1
+  AUTO_DISABLE=1
   [[ -f "$CONFIG" ]] || return 0
-  local line k v
+  local line k v old_boot=1 old_wake=1
   while IFS= read -r line; do
     k="${line%%=*}"; v="${line#*=}"
-    [[ "$k" == "AUTO_BOOT" ]] && AUTO_BOOT="$v"
-    [[ "$k" == "AUTO_WAKE" ]] && AUTO_WAKE="$v"
+    [[ "$k" == "AUTO_DISABLE" ]] && AUTO_DISABLE="$v"
+    [[ "$k" == "AUTO_BOOT" ]] && old_boot="$v"
+    [[ "$k" == "AUTO_WAKE" ]] && old_wake="$v"
   done < "$CONFIG"
+  # 兼容旧格式：只有 AUTO_DISABLE 缺失、且旧的 boot/wake 两个都为 0 时，才视为关闭
+  if ! /usr/bin/grep -q '^AUTO_DISABLE=' "$CONFIG" 2>/dev/null; then
+    [[ "$old_boot" == "0" && "$old_wake" == "0" ]] && AUTO_DISABLE=0 || AUTO_DISABLE=1
+  fi
 }
 
 write_config(){
-  /usr/bin/printf 'AUTO_BOOT=%s\nAUTO_WAKE=%s\n' "$AUTO_BOOT" "$AUTO_WAKE" > "$CONFIG"
+  /usr/bin/printf 'AUTO_DISABLE=%s\n' "$AUTO_DISABLE" > "$CONFIG"
   /usr/sbin/chown "$USER_UID" "$CONFIG" 2>/dev/null || true
 }
 
@@ -119,7 +123,7 @@ handle_command(){
   case "$cmd" in
     status)
       val="off"; loaded && val="on"
-      msg="kext=$val boot=$AUTO_BOOT wake=$AUTO_WAKE"
+      msg="kext=$val auto=$AUTO_DISABLE"
       ;;
     disable|reload)
       if reload_kext "cmd:$cmd"; then msg="睿频已禁用"; else ok=false; msg="禁用失败"; fi
@@ -127,15 +131,11 @@ handle_command(){
     enable)
       if unload_kext; then write_state; msg="睿频已恢复"; else ok=false; msg="恢复失败"; fi
       ;;
-    set-autoboot)
+    set-auto|set-autoboot|set-autowake)
+      # set-autoboot/set-autowake 为旧命令别名，兼容旧版 App
       [[ "$arg" == "on" ]] && val=1 || val=0
-      AUTO_BOOT="$val"; write_config
-      msg="开机自动=$([[ "$AUTO_BOOT" == 1 ]] && echo 开 || echo 关)"
-      ;;
-    set-autowake)
-      [[ "$arg" == "on" ]] && val=1 || val=0
-      AUTO_WAKE="$val"; write_config
-      msg="唤醒自动=$([[ "$AUTO_WAKE" == 1 ]] && echo 开 || echo 关)"
+      AUTO_DISABLE="$val"; write_config
+      msg="自动禁用=$([[ "$AUTO_DISABLE" == 1 ]] && echo 开 || echo 关)"
       ;;
     *) ok=false; msg="未知命令: $cmd" ;;
   esac
@@ -146,12 +146,12 @@ read_config
 log "daemon started"
 /bin/mkdir -p "$IPC_DIR"
 
-if [[ "$AUTO_BOOT" == "1" ]]; then
+if [[ "$AUTO_DISABLE" == "1" ]]; then
   BOOT_TICKS=$((BOOT_DELAY / CMD_INTERVAL))
   log "boot reload scheduled in ${BOOT_DELAY}s"
 else
   BOOT_TICKS=0
-  log "auto-boot disabled, skip boot reload"
+  log "auto-disable off, skip boot reload"
 fi
 
 LAST_WAKE="$(wake_marker)"
@@ -176,10 +176,10 @@ while true; do
   if (( PENDING_WAKE == 1 && TICK >= WAKE_FIRE )); then
     PENDING_WAKE=0
     read_config
-    if [[ "$AUTO_WAKE" == "1" ]]; then
+    if [[ "$AUTO_DISABLE" == "1" ]]; then
       reload_kext "wake" || true
     else
-      log "auto-wake disabled, skip"
+      log "auto-disable off, skip wake reload"
     fi
     LAST_WAKE="$(wake_marker)"
   fi

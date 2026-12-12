@@ -4,8 +4,7 @@ import Darwin
 
 struct TurboState {
     var kextLoaded = false
-    var autoBoot = true
-    var autoWake = true
+    var autoDisable = true
     var cpu = ""
 }
 
@@ -61,8 +60,11 @@ final class TurboGuardService: ObservableObject {
         s.kextLoaded = Self.kextLoaded()
         s.cpu = Self.cpu()
         let cfg = Self.readConfig()
-        s.autoBoot = cfg["AUTO_BOOT"] ?? true
-        s.autoWake = cfg["AUTO_WAKE"] ?? true
+        if let auto = cfg["AUTO_DISABLE"] {
+            s.autoDisable = auto
+        } else if let boot = cfg["AUTO_BOOT"], let wake = cfg["AUTO_WAKE"] {
+            s.autoDisable = (boot && wake)
+        }
         state = s
     }
 
