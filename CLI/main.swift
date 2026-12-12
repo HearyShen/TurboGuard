@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 // TurboGuard CLI —— 控制命令离线走 ipc 文件协议；运维命令内嵌 daemon/plist、按需下载 App。
 // 设计为单文件、无外部依赖，swiftc 直接编译。

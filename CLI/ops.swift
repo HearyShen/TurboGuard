@@ -5,12 +5,29 @@ import Foundation
 
 func ensureRoot() {
     // 先非交互检测：凭证已缓存则直接通过，避免不必要的密码提示
-    let cached = run("/usr/bin/sudo", ["-n", "true"])
+    let cached = run("/usr/bin/sudo", ["-n", "true"], capture: true)
     if cached.code == 0 { return }
-    // 未缓存：交互式提权。stdio 已在 run() 里显式接到终端，能正常显示提示并读密码
-    say("需要管理员权限，请输入开机密码：")
-    let r = run("/usr/bin/sudo", ["-v"])
-    if r.code != 0 { die("未能获取管理员权限") }
+
+    // 未缓存：自己读密码（readpassphrase 会正确关闭回显），再用 sudo -S 从管道喂入。
+    // 不用 sudo 自身的 tty 交互——Swift Process 启动的 sudo 拿不到终端控制，
+    // 会导致密码明文显示、回车无效而卡死。
+    guard let pwd = readpassphrase("密码: ", nil, 0, 0) else { die("读取密码失败") }
+    let password = String(cString: pwd)
+
+    let p = Process()
+    p.launchPath = "/usr/bin/sudo"
+    p.arguments = ["-S", "-v"]
+    let input = Pipe()
+    let output = Pipe()
+    p.standardInput = input
+    p.standardOutput = output
+    p.standardError = output
+    do { try p.run() } catch { die("启动 sudo 失败: \(error)") }
+    input.fileHandleForWriting.write((password + "\n").data(using: .utf8)!)
+    input.fileHandleForWriting.closeFile()
+    p.waitUntilExit()
+    if p.terminationStatus != 0 { die("密码错误或权限不足") }
+    say("已获取管理员权限")
 }
 
 func download(_ url: String, to path: String) {
