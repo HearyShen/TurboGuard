@@ -103,34 +103,21 @@ func sudoRun(_ args: [String], capture: Bool = false) -> (code: Int32, out: Stri
     return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
 }
 
-func parseKV(_ s: String) -> [String: String] {
-    var r: [String: String] = [:]
-    for line in s.split(separator: "\n") {
-        let kv = line.split(separator: "=", maxSplits: 1)
-        if kv.count == 2 { r[String(kv[0])] = String(kv[1]) }
-    }
-    return r
-}
-
 func readConfigAuto() -> Bool? {
     guard let s = try? String(contentsOfFile: configFile, encoding: .utf8) else { return nil }
-    let kv = parseKV(s)
-    if let v = kv["AUTO_DISABLE"] { return v == "1" }
-    if let b = kv["AUTO_BOOT"], let w = kv["AUTO_WAKE"] { return b == "1" && w == "1" }
-    return nil
+    return TurboCore.autoDisable(fromConfig: s)
 }
 
 func readState() -> Bool? {
     guard let s = try? String(contentsOfFile: stateFile, encoding: .utf8) else { return nil }
-    guard let v = parseKV(s)["kext"] else { return nil }
-    return v == "on"
+    return TurboCore.kextLoaded(fromState: s)
 }
 
 // 写命令信箱并等待带编号的回信（守护进程通常 5 秒轮询一次）
 func send(_ cmd: String, timeout: TimeInterval = 30) -> (ok: Bool, message: String) {
     try? FileManager.default.createDirectory(atPath: ipcDir, withIntermediateDirectories: true)
     let id = Int(Date().timeIntervalSince1970 * 1000)
-    let content = "id=\(id)\ncmd=\(cmd)\n"
+    let content = TurboCore.makeCommand(id: id, cmd: cmd)
     do { try content.write(toFile: commandFile, atomically: true, encoding: .utf8) }
     catch { return (false, "写命令失败: \(error)") }
 
@@ -138,11 +125,8 @@ func send(_ cmd: String, timeout: TimeInterval = 30) -> (ok: Bool, message: Stri
     while Date() < deadline {
         Thread.sleep(forTimeInterval: 0.2)
         if let s = try? String(contentsOfFile: resultFile, encoding: .utf8) {
-            let kv = parseKV(s)
-            if Int(kv["id"] ?? "") == id {
-                let ok = kv["ok"] == "true"
-                return (ok, kv["message"] ?? (ok ? "已执行" : "执行失败"))
-            }
+            let result = TurboCore.parseResult(s)
+            if result.id == id { return (result.ok, result.message) }
         }
     }
     return (false, "超时：守护进程未响应，请确认已安装并运行")

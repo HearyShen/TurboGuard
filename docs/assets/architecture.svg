@@ -1,0 +1,74 @@
+<svg width="880" height="470" viewBox="0 0 880 470" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <rect width="880" height="470" rx="14" fill="#fbfbfd"/>
+
+  <text x="32" y="38" font-size="16" fill="#1a1a1a" font-weight="600">TurboGuard 架构</text>
+  <text x="32" y="58" font-size="12" fill="#777">三层分离：显示层（可插拔） · 控制层（CLI） · 执行层（常驻 daemon + KEXT）</text>
+
+  <g>
+    <rect x="32" y="82" width="250" height="128" rx="10" fill="#eaf2fb" stroke="#7aa5d8" stroke-width="1"/>
+    <text x="48" y="106" font-size="13" fill="#1a4d80" font-weight="600">菜单栏 App</text>
+    <text x="48" y="126" font-size="11" fill="#44617f">显示层 · 用户态 · 无 root</text>
+    <text x="48" y="150" font-size="11" fill="#333">图标显示睿频状态</text>
+    <text x="48" y="169" font-size="11" fill="#333">下拉菜单：开关 / 自动禁用</text>
+    <text x="48" y="192" font-size="10.5" fill="#777">监听 state 写事件刷新，空闲零开销</text>
+  </g>
+
+  <g>
+    <rect x="315" y="82" width="250" height="128" rx="10" fill="#eaf7ef" stroke="#79bd94" stroke-width="1"/>
+    <text x="331" y="106" font-size="13" fill="#1c6b3c" font-weight="600">turboguard CLI</text>
+    <text x="331" y="126" font-size="11" fill="#3f7a55">控制层 · 用户态 · 短命进程</text>
+    <text x="331" y="150" font-size="11" fill="#333">status / disable / enable</text>
+    <text x="331" y="169" font-size="11" fill="#333">auto-disable / logs</text>
+    <text x="331" y="188" font-size="11" fill="#333">install / upgrade / uninstall</text>
+    <text x="331" y="205" font-size="10.5" fill="#777">与 App 共用同一套文件协议</text>
+  </g>
+
+  <g>
+    <rect x="598" y="82" width="250" height="128" rx="10" fill="#f3eefb" stroke="#a98fd0" stroke-width="1"/>
+    <text x="614" y="106" font-size="13" fill="#5a3283" font-weight="600">root daemon</text>
+    <text x="614" y="126" font-size="11" fill="#7a5c9c">执行层 · LaunchDaemon · 常驻</text>
+    <text x="614" y="150" font-size="11" fill="#333">每 5s 查命令信箱并回信</text>
+    <text x="614" y="169" font-size="11" fill="#333">每 10s 检测唤醒标记</text>
+    <text x="614" y="188" font-size="11" fill="#333">开机/唤醒后重载 KEXT</text>
+    <text x="614" y="205" font-size="10.5" fill="#777">写 state 文件通告状态变化</text>
+  </g>
+
+  <g stroke="#888" stroke-width="1.4" fill="none" marker-end="url(#arrow)">
+    <defs>
+      <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+        <path d="M1 1 L7 4 L1 7" fill="none" stroke="#888" stroke-width="1.4"/>
+      </marker>
+    </defs>
+    <path d="M157 210 L157 250 L440 250 L440 210"/>
+    <path d="M440 210 L440 232 L723 232 L723 210"/>
+  </g>
+  <text x="300" y="245" font-size="10.5" fill="#666">写 command → 读 result</text>
+  <text x="580" y="227" font-size="10.5" fill="#666">写 command → 读 result</text>
+
+  <g>
+    <rect x="598" y="270" width="250" height="70" rx="10" fill="#fff6e8" stroke="#d9a441" stroke-width="1"/>
+    <text x="614" y="294" font-size="13" fill="#8a5a06" font-weight="600">DisableTurboBoost.kext</text>
+    <text x="614" y="314" font-size="11" fill="#333">加载 = 睿频禁用 · 卸载 = 睿频恢复</text>
+    <text x="614" y="331" font-size="10.5" fill="#777">由 Turbo Boost Switcher 安装</text>
+  </g>
+  <path d="M723 210 L723 270" stroke="#888" stroke-width="1.4" fill="none" marker-end="url(#arrow)"/>
+  <text x="735" y="248" font-size="10.5" fill="#666">kmutil load / unload</text>
+
+  <g>
+    <rect x="315" y="270" width="250" height="70" rx="10" fill="#f0f0f2" stroke="#bbb" stroke-width="1"/>
+    <text x="331" y="294" font-size="12" fill="#333" font-weight="600">~/Library/Application Support/</text>
+    <text x="331" y="312" font-size="11" fill="#555">TurboGuard/config · ipc/</text>
+    <text x="331" y="330" font-size="10.5" fill="#777">command / result / state 三个文件</text>
+  </g>
+
+  <g stroke="#999" stroke-width="1.2" fill="none" stroke-dasharray="4 3">
+    <path d="M157 210 L157 305 L565 305"/>
+    <path d="M440 210 L440 288"/>
+  </g>
+  <text x="180" y="300" font-size="10.5" fill="#777">读 state / config</text>
+
+  <rect x="32" y="370" width="816" height="72" rx="9" fill="#f0f0f2"/>
+  <text x="48" y="392" font-size="11.5" fill="#333" font-weight="600">权限边界</text>
+  <text x="48" y="412" font-size="11" fill="#555">App 与 CLI 全程不提权，只读写文件；只有 root daemon 执行 kmutil 操作内核扩展。</text>
+  <text x="48" y="430" font-size="11" fill="#555">CLI 运维命令（install/upgrade/uninstall）用 sudo -S 从 stdin 喂密码完成提权，不依赖 TTY 交互。</text>
+</svg>

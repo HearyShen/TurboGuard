@@ -47,6 +47,7 @@ echo "==> 编译 turboguard CLI"
 swiftc -O \
   "$ROOT/CLI/main.swift" \
   "$ROOT/CLI/ops.swift" \
+  "$ROOT/CLI/Core.swift" \
   "$ROOT/CLI/Embedded.swift" \
   -o "$CLI_BIN"
 codesign --force --sign - "$CLI_BIN"

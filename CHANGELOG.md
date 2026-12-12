@@ -1,0 +1,56 @@
+# Changelog
+
+本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。完整提交历史见 [Git log](https://github.com/HearyShen/TurboGuard/commits/main)。
+
+## [1.1.7] - 2026-12-12
+
+### Fixed
+- 修复卸载重装后首次 `status` 显示「未知」：daemon 启动时立即写一次 state，CLI status 在 state 为空时用 kmutil 兜底
+
+## [1.1.6] - 2026-12-12
+
+### Added
+- `upgrade` 先比对版本，已是最新则直接跳过，不做无谓重装
+
+## [1.1.5] - 2026-12-12
+
+### Fixed
+- 彻底修复提权卡死：改用 termios 自己读密码（隐藏回显），所有 sudo 命令统一 `sudo -S` 从 stdin 喂密码，不依赖 TTY 凭证缓存
+
+## [1.1.4] - 2026-12-12
+
+### Fixed
+- 尝试用 `readpassphrase` 读密码（在 macOS 上传 nil buffer 失败，已由 1.1.5 取代）
+
+## [1.1.3] - 2026-12-12
+
+### Fixed
+- 修复 CLI 内 sudo 拿不到 TTY 导致密码明文、回车无效
+- 修复 `auto-disable` 只改 CLI 显示、菜单栏不同步：daemon 处理后写 state 触发 App 刷新
+
+## [1.1.2] - 2026-12-12
+
+### Fixed
+- 修复 `run()` 在非捕获模式下 `readDataToEndOfFile()` 永久阻塞，导致 install 卡在提权
+- bootstrap 先预热 sudo 凭证
+
+## [1.1.1] - 2026-12-12
+
+### Changed
+- CLI 命令 `auto` 改名为 `auto-disable`，语义更明确
+
+## [1.1.0] - 2026-12-12
+
+### Added
+- 新增 `turboguard` CLI：统一管理（install/upgrade/uninstall）与控制（status/disable/enable/auto/logs）
+- daemon 模板与 plist 编译时内嵌进 CLI，安装后不再留下 `~/.local/share` 源码目录
+- bootstrap 改为只下载 CLI，一句话完成安装
+
+## [1.0.0] - 2026-12-12
+
+### Added
+- 首个 Release：SwiftUI 菜单栏 App + root daemon + 预编译分发
+- 状态栏图标显示睿频状态，下拉菜单支持开关与自动禁用
+- 开机 120s / 唤醒 20s 自动重载 KEXT
+- 事件驱动状态刷新（废弃 App 的 2 秒 kmutil 轮询）
+- squircle 圆角 App 图标

@@ -1,0 +1,108 @@
+import Foundation
+
+// Turboguard 纯逻辑单元测试。不依赖 XCTest，直接编译成可执行文件运行，
+// 退出码 0 = 全通过，非 0 = 有失败。CI 与本地 test.sh 都跑它。
+
+var passed = 0
+var failed = 0
+
+func check(_ name: String, _ actual: () -> Bool) {
+    if actual() {
+        passed += 1
+        print("  ✓ \(name)")
+    } else {
+        failed += 1
+        print("  ✗ \(name)")
+    }
+}
+
+print("Core 单元测试")
+
+// parseKV
+check("parseKV 基本解析") {
+    TurboCore.parseKV("a=1\nb=2\n") == ["a": "1", "b": "2"]
+}
+check("parseKV 值含等号") {
+    TurboCore.parseKV("cmd=set-auto on\n")["cmd"] == "set-auto on"
+}
+check("parseKV 忽略无等号行") {
+    TurboCore.parseKV("badline\nx=1\n").count == 1
+}
+check("parseKV 同名后者覆盖") {
+    TurboCore.parseKV("k=1\nk=2\n")["k"] == "2"
+}
+check("parseKV 空输入") {
+    TurboCore.parseKV("").isEmpty
+}
+check("parseKV 空值") {
+    TurboCore.parseKV("message=\n")["message"] == ""
+}
+
+// autoDisable —— 新格式
+check("autoDisable 新格式 on") {
+    TurboCore.autoDisable(fromConfig: "AUTO_DISABLE=1\n") == true
+}
+check("autoDisable 新格式 off") {
+    TurboCore.autoDisable(fromConfig: "AUTO_DISABLE=0\n") == false
+}
+// autoDisable —— 旧格式兼容
+check("autoDisable 旧格式双开") {
+    TurboCore.autoDisable(fromConfig: "AUTO_BOOT=1\nAUTO_WAKE=1\n") == true
+}
+check("autoDisable 旧格式一开一关") {
+    TurboCore.autoDisable(fromConfig: "AUTO_BOOT=1\nAUTO_WAKE=0\n") == false
+}
+check("autoDisable 旧格式双关") {
+    TurboCore.autoDisable(fromConfig: "AUTO_BOOT=0\nAUTO_WAKE=0\n") == false
+}
+check("autoDisable 新格式优先于旧格式") {
+    TurboCore.autoDisable(fromConfig: "AUTO_DISABLE=0\nAUTO_BOOT=1\nAUTO_WAKE=1\n") == false
+}
+check("autoDisable 空配置返回 nil") {
+    TurboCore.autoDisable(fromConfig: "") == nil
+}
+check("autoDisable 无关配置返回 nil") {
+    TurboCore.autoDisable(fromConfig: "FOO=1\n") == nil
+}
+
+// kextLoaded
+check("kextLoaded on") {
+    TurboCore.kextLoaded(fromState: "kext=on\n") == true
+}
+check("kextLoaded off") {
+    TurboCore.kextLoaded(fromState: "kext=off\n") == false
+}
+check("kextLoaded 格式不对返回 nil") {
+    TurboCore.kextLoaded(fromState: "bogus\n") == nil
+}
+check("kextLoaded 空输入返回 nil") {
+    TurboCore.kextLoaded(fromState: "") == nil
+}
+
+// parseResult
+check("parseResult 成功回信") {
+    let r = TurboCore.parseResult("id=42\nok=true\nmessage=睿频已禁用\n")
+    return r.id == 42 && r.ok && r.message == "睿频已禁用"
+}
+check("parseResult 失败回信") {
+    let r = TurboCore.parseResult("id=7\nok=false\nmessage=禁用失败\n")
+    return r.id == 7 && !r.ok && r.message == "禁用失败"
+}
+check("parseResult 缺 message 用默认") {
+    let r = TurboCore.parseResult("id=1\nok=true\n")
+    return r.id == 1 && r.ok && r.message == "已执行"
+}
+check("parseResult 无 id") {
+    TurboCore.parseResult("ok=false\n").id == nil
+}
+
+// makeCommand
+check("makeCommand 格式") {
+    TurboCore.makeCommand(id: 99, cmd: "disable") == "id=99\ncmd=disable\n"
+}
+check("makeCommand 带参数命令") {
+    TurboCore.makeCommand(id: 3, cmd: "set-auto off") == "id=3\ncmd=set-auto off\n"
+}
+
+print("\n结果: \(passed) 通过, \(failed) 失败")
+if failed > 0 { exit(1) }

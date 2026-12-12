@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test on macOS
+    runs-on: macos-14
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          swift --version
+          zsh --version
+
+      - name: Static checks, unit tests and integration tests
+        run: ./scripts/test.sh
+
+      - name: Build App and CLI
+        run: ./scripts/build.sh
+
+      - name: Verify build artifacts
+        run: |
+          test -x build/TurboGuard.app/Contents/MacOS/TurboGuard
+          test -f build/TurboGuard.app/Contents/Resources/AppIcon.icns
+          test -x build/turboguard
+          codesign --verify --deep --strict build/TurboGuard.app
+          codesign --verify --strict build/turboguard
+          echo "Artifacts and signatures verified"
+
+      - name: CLI smoke test
+        run: |
+          build/turboguard version
+          build/turboguard help | grep -q 'auto-disable'
+          build/turboguard help | grep -q 'uninstall'
+          echo "CLI smoke test passed"
