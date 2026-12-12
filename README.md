@@ -205,7 +205,7 @@ GitHub Release 资产：
 
 CI（GitHub Actions）在每次 push 与 PR 时自动跑：编译 App 与 CLI、脚本语法检查、路径检查、单元测试与 mock 集成测试。
 
-分支策略见 [CONTRIBUTING.md](CONTRIBUTING.md)：`main` 为受保护分支，只接受来自 `develop` 或 feature 分支的 PR；PR 需通过 CI 并经审批人 Review 后才能合并。
+分支策略见 [CONTRIBUTING.md](CONTRIBUTING.md)：`main` 为受保护分支，只接受 PR；feature 分支提 PR 到 main，需通过 CI 并经审批人 Review 后才能合并。
 
 常用脚本：
 
