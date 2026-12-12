@@ -30,11 +30,20 @@ func run(_ path: String, _ args: [String], capture: Bool = false) -> (code: Int3
     let p = Process()
     p.launchPath = path
     p.arguments = args
-    let pipe = Pipe()
-    if capture { p.standardOutput = pipe; p.standardError = pipe }
-    do { try p.run() } catch { return (-1, "\(error)") }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
+    var data = Data()
+    if capture {
+        // 只有捕获模式才把 stdout/stderr 接到 pipe 并读取。
+        // 非捕获模式下子进程继承终端，pipe 没有写端，readDataToEndOfFile 会永久阻塞。
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        do { try p.run() } catch { return (-1, "\(error)") }
+        data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+    } else {
+        do { try p.run() } catch { return (-1, "\(error)") }
+        p.waitUntilExit()
+    }
     return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
 }
 

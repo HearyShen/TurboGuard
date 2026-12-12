@@ -25,7 +25,12 @@ fi
 /bin/chmod +x "$TMP/turboguard"
 /usr/bin/xattr -dr com.apple.quarantine "$TMP/turboguard" 2>/dev/null || true
 
-say "安装整套（CLI 会请求管理员权限，并自行下载 App）"
+say "请求管理员权限"
+# 在 bootstrap 层先预热 sudo 凭证（此时脚本仍能访问 /dev/tty），
+# 这样后续 CLI 子进程里的 sudo 都落在缓存期内，避免管道下读不到密码而卡住。
+sudo -v || die "未能获取管理员权限"
+
+say "安装整套（CLI 会自行下载 App）"
 "$TMP/turboguard" install
 
 say "清理已完成，本机不保留任何源码目录"
