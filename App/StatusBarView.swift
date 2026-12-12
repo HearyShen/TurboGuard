@@ -25,7 +25,6 @@ struct StatusBarView: View {
             Button("重新禁用睿频") {
                 Task { await service.send("reload") }
             }
-            .keyboardShortcut("R", modifiers: .command)
             Button("恢复睿频") {
                 Task { await service.send("enable") }
             }
