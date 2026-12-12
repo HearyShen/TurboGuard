@@ -31,7 +31,7 @@ sudo /usr/bin/install -o root -g wheel -m 0644 "$PLIST_SRC" "$PLIST_DST"
 say "准备配置与日志"
 SUPPORT="$USER_HOME/Library/Application Support/TurboGuard"
 mkdir -p "$SUPPORT/ipc"
-[[ -f "$SUPPORT/config" ]] || /bin/printf 'AUTO_BOOT=1\nAUTO_WAKE=1\n' > "$SUPPORT/config"
+[[ -f "$SUPPORT/config" ]] || /usr/bin/printf 'AUTO_BOOT=1\nAUTO_WAKE=1\n' > "$SUPPORT/config"
 sudo /usr/bin/touch /var/log/turboguard.log /var/log/turboguard-error.log
 sudo /usr/sbin/chown root:wheel /var/log/turboguard.log /var/log/turboguard-error.log
 sudo /bin/chmod 0644 /var/log/turboguard.log /var/log/turboguard-error.log
