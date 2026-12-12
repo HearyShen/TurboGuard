@@ -121,7 +121,7 @@ func usage() {
     控制（离线，写命令信箱）:
       disable             禁用睿频
       enable              恢复睿频
-      auto on|off         开/关自动禁用（开机与唤醒）
+      auto-disable on|off 开/关自动禁用（开机与唤醒）
 
     运维（需管理员权限）:
       install             安装 daemon + 菜单栏 App
@@ -139,8 +139,8 @@ switch cmd {
 case "status":   cmdStatus()
 case "disable":  cmdControl("disable")
 case "enable":   cmdControl("enable")
-case "auto":
-    guard args.count == 2, ["on", "off"].contains(args[1]) else { die("用法: turboguard auto on|off") }
+case "auto-disable":
+    guard args.count == 2, ["on", "off"].contains(args[1]) else { die("用法: turboguard auto-disable on|off") }
     cmdControl("set-auto \(args[1])")
 case "logs":     cmdLogs()
 case "install":  opInstall()

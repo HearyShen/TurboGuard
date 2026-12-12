@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/bootstrap.sh | z
 安装后：
   turboguard status          查看睿频状态
   turboguard disable|enable  禁用/恢复睿频
-  turboguard auto on|off     开关自动禁用
+  turboguard auto-disable on|off  开关自动禁用
   turboguard upgrade         升级到最新版
   turboguard uninstall       彻底卸载（含 CLI 自身）
 

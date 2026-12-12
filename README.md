@@ -74,7 +74,7 @@ CLI 是控制中心，菜单栏 App 只是显示层。控制命令完全离线�
 turboguard status           # 睿频状态 + 自动禁用开关 + daemon 安装状态
 turboguard disable          # 禁用睿频
 turboguard enable           # 恢复睿频
-turboguard auto on|off      # 开关自动禁用（开机与唤醒）
+turboguard auto-disable on|off  # 开关自动禁用（开机与唤醒）
 turboguard logs             # 查看最近 40 行日志
 turboguard upgrade          # 从 Release 升级 CLI、daemon 与 App
 turboguard uninstall        # 彻底卸载（含 CLI 自身）
