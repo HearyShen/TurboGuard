@@ -57,7 +57,13 @@ final class TurboGuardService: ObservableObject {
 
     func refresh() {
         var s = TurboState()
-        s.kextLoaded = Self.kextLoaded()
+        // 状态来自 daemon 写出的 state 文件（它已用 kmutil 校验过 KEXT 是否生效）
+        // 只有首次启动、state 还没内容时才用 kmutil 兜底一次
+        if let kext = Self.readState() {
+            s.kextLoaded = kext
+        } else {
+            s.kextLoaded = Self.kextLoaded()
+        }
         s.cpu = Self.cpu()
         let cfg = Self.readConfig()
         if let auto = cfg["AUTO_DISABLE"] {
@@ -68,7 +74,15 @@ final class TurboGuardService: ObservableObject {
         state = s
     }
 
-    // 免 root：kmutil showloaded 普通用户可读
+    // 读 daemon 写出的权威状态；文件为空或格式不对时返回 nil，让调用方兜底
+    static func readState() -> Bool? {
+        guard let text = try? String(contentsOfFile: Constants.stateFile, encoding: .utf8) else { return nil }
+        let kv = parseKV(text)
+        guard let val = kv["kext"] else { return nil }
+        return val == "on"
+    }
+
+    // 仅首次兜底：免 root 的 kmutil showloaded，普通用户可读
     static func kextLoaded() -> Bool {
         let task = Process()
         task.launchPath = "/usr/bin/kmutil"

@@ -14,9 +14,10 @@ Turbo Boost Switcher 可以免费禁用睿频，但无法自动介入，每次�
 
 ```
 菜单栏 App（用户态，无 root）
-  ├─ 读状态：kmutil showloaded（免 root）+ 读 config 文件
+  ├─ 读状态：读 ipc/state（daemon 写出的权威状态）+ 读 config 文件
   ├─ 写命令：往 ipc/command 写一封信（带编号）
   └─ 收通知：监听 ipc/state 的写事件，状态变了才刷新
+  （App 运行时不跑 kmutil；仅首次启动、state 为空时兜底查一次）
                     │ 命令文件
                     ▼
 Root 守护进程（LaunchDaemon，常驻）
@@ -34,7 +35,7 @@ DisableTurboBoost.kext（内核态）
 
 - **App 不提权**，只写命令文件；真正的 KEXT 操作由 root daemon 执行。
 - **命令通道**是文件信箱：App 写信、daemon 每秒取信、执行后按编号回信，App 按编号确认。
-- **状态刷新是事件驱动，不是轮询**：daemon 重载 KEXT 后写 `ipc/state`，App 监听该文件的写事件才刷新图标。空闲时 App 不跑任何 `kmutil`（旧版每 2 秒跑一次，实测约占 40% 单核，已废弃）。
+- **状态由 daemon 提供，事件驱动刷新**：daemon 每次操作 KEXT 后都用 `kmutil` 校验是否生效，再把结果（`kext=on/off`）写进 `ipc/state`。App 监听该文件的写事件、直接读内容更新图标，运行时不跑任何 `kmutil`。仅在 App 首次启动且 state 为空时兜底查一次。（早期版本 App 每 2 秒跑一次 `kmutil`，实测约占 40% 单核，已废弃。）
 - 开机/唤醒的重载时机由 daemon 掌管，写 state 后 App 图标自动同步，不会显示过期状态。
 
 支持的命令：`status`、`disable`、`reload`、`enable`、`set-auto on|off`。
