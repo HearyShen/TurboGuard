@@ -148,6 +148,9 @@ handle_command(){
 read_config
 log "daemon started"
 /bin/mkdir -p "$IPC_DIR"
+# 启动即写一次 state，避免刚安装/刚开机、120s 重载还没发生时 state 为空，
+# 导致菜单栏 App 与 CLI status 显示"未知"。
+write_state
 
 if [[ "$AUTO_DISABLE" == "1" ]]; then
   BOOT_TICKS=$((BOOT_DELAY / CMD_INTERVAL))

@@ -151,7 +151,12 @@ func send(_ cmd: String, timeout: TimeInterval = 30) -> (ok: Bool, message: Stri
 func cmdStatus() {
     let cpu = run("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"], capture: true).out
         .trimmingCharacters(in: .whitespacesAndNewlines)
-    let kext = readState()
+    // 优先读 daemon 写出的 state；state 为空（如刚卸载重装、daemon 还没写）时用 kmutil 兜底查一次
+    var kext = readState()
+    if kext == nil {
+        let out = run("/usr/bin/kmutil", ["showloaded"], capture: true).out
+        kext = out.contains(kextID)
+    }
     let auto = readConfigAuto()
     say("TurboGuard \(version)")
     say("  CPU:        \(cpu.isEmpty ? "未知" : cpu)")
