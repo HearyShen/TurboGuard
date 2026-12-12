@@ -43,7 +43,7 @@ struct StatusBarView: View {
             Divider()
 
             Button("查看日志…") { service.openLog() }
-            Button("退出") { NSApplication.shared.terminate(nil) }
+            Button("从菜单栏退出") { NSApplication.shared.terminate(nil) }
         }
         .padding(.horizontal, 4)
         .disabled(service.busy)
