@@ -53,6 +53,55 @@ func run(_ path: String, _ args: [String], capture: Bool = false) -> (code: Int3
     return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
 }
 
+// 提权密码：ensureRoot 读一次，后续所有 sudo 命令通过 -S 复用，避免依赖 TTY 凭证缓存
+var sudoPassword = ""
+
+// 从终端读密码，自己用 termios 关闭回显（不依赖 sudo 的 TTY 交互）
+func promptPassword() -> String? {
+    var old = termios()
+    guard tcgetattr(STDIN_FILENO, &old) == 0 else { return nil }
+    var noEcho = old
+    noEcho.c_lflag &= ~tcflag_t(ECHO)
+    guard tcsetattr(STDIN_FILENO, TCSANOW, &noEcho) == 0 else { return nil }
+    defer { _ = tcsetattr(STDIN_FILENO, TCSANOW, &old) }
+    fputs("密码: ", stdout)
+    fflush(stdout)
+    var buf = [CChar](repeating: 0, count: 512)
+    let ok = fgets(&buf, Int32(buf.count), stdin)
+    fputs("\n", stdout)
+    guard ok != nil else { return nil }
+    return String(cString: buf).trimmingCharacters(in: .newlines)
+}
+
+// 统一的 sudo 执行：用 -S 从 stdin 喂已缓存的密码
+func sudoRun(_ args: [String], capture: Bool = false) -> (code: Int32, out: String) {
+    let p = Process()
+    p.launchPath = "/usr/bin/sudo"
+    // -S 从 stdin 读密码；-p "" 抑制 "Password:" 噪声（密码由我们自己的 termios 提示）
+    p.arguments = ["-S", "-p", ""] + args
+    let input = Pipe()
+    p.standardInput = input
+    var data = Data()
+    if capture {
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        do { try p.run() } catch { return (-1, "\(error)") }
+        input.fileHandleForWriting.write((sudoPassword + "\n").data(using: .utf8)!)
+        input.fileHandleForWriting.closeFile()
+        data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+    } else {
+        p.standardOutput = FileHandle.standardOutput
+        p.standardError = FileHandle.standardError
+        do { try p.run() } catch { return (-1, "\(error)") }
+        input.fileHandleForWriting.write((sudoPassword + "\n").data(using: .utf8)!)
+        input.fileHandleForWriting.closeFile()
+        p.waitUntilExit()
+    }
+    return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+}
+
 func parseKV(_ s: String) -> [String: String] {
     var r: [String: String] = [:]
     for line in s.split(separator: "\n") {
