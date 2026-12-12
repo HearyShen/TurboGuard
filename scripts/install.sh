@@ -36,9 +36,20 @@ sudo /usr/bin/touch /var/log/turboguard.log /var/log/turboguard-error.log
 sudo /usr/sbin/chown root:wheel /var/log/turboguard.log /var/log/turboguard-error.log
 sudo /bin/chmod 0644 /var/log/turboguard.log /var/log/turboguard-error.log
 
-say "停止旧的 Turbo Boost 自动方案（如果存在）"
+say "接管旧的 tbs-boot-wake-update 方案（如果存在）"
 sudo /bin/launchctl bootout "system/${LABEL}" >/dev/null 2>&1 || true
+# 先停旧 daemon，再把旧 plist 改名禁用，防止下次开机两套 daemon 同时操作 KEXT
 sudo /bin/launchctl bootout "system/com.local.disable-turbo-boost" >/dev/null 2>&1 || true
+OLD_PLIST="/Library/LaunchDaemons/com.local.disable-turbo-boost.plist"
+if [[ -f "$OLD_PLIST" ]]; then
+  sudo /bin/mv "$OLD_PLIST" "${OLD_PLIST}.disabled"
+  echo "  旧 plist 已改名为 .disabled（未删除，可随时还原）"
+fi
+OLD_DAEMON="/usr/local/sbin/disable-turbo-boost-boot"
+if [[ -f "$OLD_DAEMON" ]]; then
+  sudo /bin/mv "$OLD_DAEMON" "${OLD_DAEMON}.disabled"
+  echo "  旧 daemon 脚本已改名为 .disabled"
+fi
 
 say "加载 LaunchDaemon"
 sudo /bin/launchctl bootstrap system "$PLIST_DST"
