@@ -128,6 +128,24 @@ func opInstall() {
 }
 
 func opUpgrade() {
+    // 先检查是否已是最新（不提权、不下载大文件）——只有一行文本文件
+    step("检查更新（当前版本 \(version)）")
+    let tmpCheck = NSTemporaryDirectory() + "tg-ver-\(UUID().uuidString)"
+    defer { try? FileManager.default.removeItem(atPath: tmpCheck) }
+    let check = run("/usr/bin/curl", ["-fsSL", "--max-time", "15", latestVersionURL, "-o", tmpCheck])
+    if check.code == 0 {
+        let latest = (try? String(contentsOfFile: tmpCheck, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !latest.isEmpty && latest == version {
+            say("已是最新版本 \(version)，无需升级")
+            return
+        }
+        say("发现新版本 \(latest)，开始升级")
+    } else {
+        // 拿不到版本信息时不阻塞升级，继续走完整流程（老 Release 没有该文件）
+        say("无法获取版本信息，继续升级")
+    }
+
     step("请求管理员权限")
     ensureRoot()
     // 下载最新 CLI 二进制，原子替换自身（新二进制会完成后续 daemon/App 安装）

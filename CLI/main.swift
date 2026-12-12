@@ -9,6 +9,7 @@ let label = "com.local.turboguard"
 let kextID = "com.rugarciap.DisableTurboBoost"
 let releaseBase = "https://github.com/HearyShen/TurboGuard/releases/latest/download"
 let appTarURL = "\(releaseBase)/TurboGuard.app.tar.gz"
+let latestVersionURL = "\(releaseBase)/latest-version"
 
 let home = NSHomeDirectory()
 let appSupport = home + "/Library/Application Support/TurboGuard"

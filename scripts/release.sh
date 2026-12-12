@@ -30,10 +30,12 @@ cp build/turboguard "$WORK/turboguard"
 # App 单独打包，CLI install 解压后复制到 /Applications
 tar -czf "$WORK/TurboGuard.app.tar.gz" -C build TurboGuard.app
 xattr -dr com.apple.quarantine "$WORK/turboguard" "$WORK/TurboGuard.app.tar.gz" 2>/dev/null || true
-ls -lh "$WORK"/turboguard "$WORK"/TurboGuard.app.tar.gz
+# latest-version：供 CLI upgrade 先比对版本，已是最新则跳过重装
+cat "$ROOT/VERSION" > "$WORK/latest-version"
+ls -lh "$WORK"/turboguard "$WORK"/TurboGuard.app.tar.gz "$WORK"/latest-version
 
 say "发布 Release $TAG"
-ASSETS=("$WORK/turboguard" "$WORK/TurboGuard.app.tar.gz")
+ASSETS=("$WORK/turboguard" "$WORK/TurboGuard.app.tar.gz" "$WORK/latest-version")
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   # 覆盖更新两个资产
   for a in "${ASSETS[@]}"; do
