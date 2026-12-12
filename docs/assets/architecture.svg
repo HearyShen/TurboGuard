@@ -45,8 +45,8 @@
   <text x="228" y="218" font-size="10.5" fill="#3b78c4">写 command / 读 result</text>
   <text x="668" y="218" font-size="10.5" fill="#3b78c4">写 command / 读 result</text>
 
-  <line x1="300" y1="250" x2="300" y2="394" stroke="#8a8a8e" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow-gray)"/>
-  <text x="312" y="330" font-size="10.5" fill="#777">daemon 读 command → 写 result / state / config</text>
+  <line x1="300" y1="322" x2="300" y2="394" stroke="#8a8a8e" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow-gray)"/>
+  <text x="312" y="358" font-size="10.5" fill="#777">daemon 读 command → 写 result / state / config</text>
 
   <line x1="440" y1="476" x2="440" y2="488" stroke="#c8912f" stroke-width="1.5" marker-end="url(#arrow-amber)"/>
 </svg>
