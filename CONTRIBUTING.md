@@ -4,12 +4,7 @@
 
 ## 分支策略
 
-仓库有两个长期分支：
-
-| 分支 | 用途 |
-|---|---|
-| `main` | 稳定分支，**受保护**，只接受 PR，不直接 push |
-| `develop` | 开发主干，feature 分支合并到这里 |
+仓库只有一个长期分支 `main`，**受保护**，只接受 PR，不直接 push。
 
 `main` 的分支保护规则：
 
@@ -17,13 +12,15 @@
 - PR 合并前必须通过 CI
 - PR 合并前至少需要 1 个审批（审批人：仓库所有者）
 
+单人项目不需要 develop 这类中间分支：main 的 PR + CI + 审批已经是完整的质量门槛，feature 分支直接提 PR 到 main 即可。
+
 ## PR 流程
 
-1. **建分支**：从 `develop` 切出 feature 分支，命名用前缀区分类型：
+1. **建分支**：从 `main` 切出 feature 分支，命名用前缀区分类型：
 
    ```bash
-   git switch develop
-   git pull origin develop
+   git switch main
+   git pull origin main
    git switch -c feature/简短描述     # 新功能
    # 或 fix/简短描述、docs/简短描述、chore/简短描述
    ```
@@ -42,11 +39,11 @@
    ./scripts/test.sh
    ```
 
-4. **推分支、开 PR**：目标分支选 `develop`，在 PR 描述里写清「改了什么 / 为什么 / 怎么验证」。
+4. **推分支、开 PR**：目标分支选 `main`，在 PR 描述里写清「改了什么 / 为什么 / 怎么验证」。
 
 5. **等 CI + 审批**：PR 触发 CI（编译 + 单测 + 脚本检查）。CI 全绿后，由审批人（仓库所有者）Review 并批准。
 
-6. **合并**：审批通过后由审批人合并到 `develop`。准备发布时，从 `develop` 开一个 release PR 到 `main`，合并后打 tag 触发发布。
+6. **合并**：审批通过后由审批人合并到 `main`。准备发布时，在 main 上打 tag 触发发布。
 
 > 你即审批人：PR 需要你在 GitHub 上点 Approve 才能合并；CI 是硬门槛，挂了就不能合。
 
@@ -75,9 +72,8 @@ CI 在 macOS runner 上跑同样的检查，外加 App 与 CLI 的完整编译�
 发布由维护者执行，走 `scripts/release.sh`：
 
 ```bash
-# 1. 更新 VERSION 与 CHANGELOG.md
-# 2. 从 develop 开 release PR 合并到 main
-# 3. 打 tag 并运行发布脚本（会编译并上传 Release 资产）
+# 1. 更新 VERSION 与 CHANGELOG.md，走 PR 合并到 main
+# 2. 打 tag 并运行发布脚本（会编译并上传 Release 资产）
 git tag vX.Y.Z && git push origin vX.Y.Z
 ./scripts/release.sh vX.Y.Z
 ```

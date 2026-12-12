@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
   pull_request:
-    branches: [main, develop]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -13,7 +13,7 @@ permissions:
 jobs:
   test:
     name: Build and test on macOS
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 15
 
     steps:
