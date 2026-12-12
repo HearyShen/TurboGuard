@@ -82,7 +82,8 @@ sudo kmutil unload -b com.rugarciap.DisableTurboBoost
 
 ## 菜单栏功能
 
-- 图标：闪电 = 睿频开启；闪电带斜杠 = 睿频已禁用（单色模板，跟随系统明暗外观）
+- 菜单栏图标：闪电 = 睿频开启；闪电带斜杠 = 睿频已禁用（单色模板，跟随系统明暗外观）
+- Launchpad / 应用程序图标：深墨色圆角底 + 黄色闪电带斜杠（由 `scripts/make-icon.swift` 生成，可复现）
 - 点击展开：
   - 当前状态 + CPU 型号
   - 禁用睿频
