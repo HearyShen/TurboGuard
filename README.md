@@ -1,43 +1,62 @@
 # TurboGuard
 
-macOS 菜单栏小工具：实时显示 Intel Mac 的睿频（Turbo Boost）介入状态，并提供一键开关与自动化策略。
+macOS 菜单栏小工具：实时显示 Intel Mac 的睿频（Turbo Boost）介入状态，提供一键开关与自动禁用策略。
 
 ## 背景
 
 Intel 睿频以功耗和发热换取有限的性能提升。在 MacBook 轻薄机身里，它会导致机身发烫、续航下降，并让 GPU 性能无法稳定释放，产生卡顿。
 
-Turbo Boost Switcher 可以免费禁用睿频，但无法自动介入，需要每次重启/唤醒后手动操作。TurboGuard 在其内核扩展（KEXT）之上加了一层自动化和菜单栏交互。
+Turbo Boost Switcher 可以免费禁用睿频，但无法自动介入，每次重启/唤醒后都要手动操作。TurboGuard 在它安装的内核扩展（KEXT）之上加了一层自动化与菜单栏交互。
 
-## 架构
+## 工作原理
+
+三个角色：
 
 ```
 菜单栏 App（用户态，无 root）
-  ├─ 读状态：kmutil showloaded（免 root）
-  └─ 写命令：~/Library/Application Support/TurboGuard/ipc/command
+  ├─ 读状态：kmutil showloaded（免 root）+ 读 config 文件
+  ├─ 写命令：往 ipc/command 写一封信（带编号）
+  └─ 收通知：监听 ipc/state 的写事件，状态变了才刷新
                     │ 命令文件
                     ▼
 Root 守护进程（LaunchDaemon，常驻）
-  ├─ 轮询命令：disable / enable / reload / status / set-auto
-  ├─ 开机延迟 120s 后重载 KEXT
-  ├─ 唤醒延迟 20s 后重载 KEXT
+  ├─ 每秒轮询 ipc/command，取走并执行命令，回信到 ipc/result
+  ├─ 开机 120s 后、唤醒 20s 后重载 KEXT（受自动禁用开关控制）
+  ├─ 每次改变 KEXT 状态后写 ipc/state，通知 App 刷新
   └─ 执行 kmutil load/unload com.rugarciap.DisableTurboBoost
+                    │
+                    ▼
+DisableTurboBoost.kext（内核态）
+  加载 = 睿频禁用；卸载 = 睿频恢复
 ```
 
-App 全程不提权，只写命令文件；守护进程以 root 执行实际的 KEXT 操作。两者通过结果文件确认执行结果。
+要点：
+
+- **App 不提权**，只写命令文件；真正的 KEXT 操作由 root daemon 执行。
+- **命令通道**是文件信箱：App 写信、daemon 每秒取信、执行后按编号回信，App 按编号确认。
+- **状态刷新是事件驱动，不是轮询**：daemon 重载 KEXT 后写 `ipc/state`，App 监听该文件的写事件才刷新图标。空闲时 App 不跑任何 `kmutil`（旧版每 2 秒跑一次，实测约占 40% 单核，已废弃）。
+- 开机/唤醒的重载时机由 daemon 掌管，写 state 后 App 图标自动同步，不会显示过期状态。
+
+支持的命令：`status`、`disable`、`reload`、`enable`、`set-auto on|off`。
 
 ## 前置要求
 
 - Intel Mac（Apple Silicon 不适用）
-- 已安装 Turbo Boost Switcher，并成功关闭过一次睿频（使其 KEXT `com.rugarciap.DisableTurboBoost` 处于 staged/loaded 状态）
+- 已安装 Turbo Boost Switcher，并成功关闭过一次睿频，使其 KEXT `com.rugarciap.DisableTurboBoost` 处于 staged/loaded 状态
 - macOS 13+（MenuBarExtra 要求）
 
 ## 构建与安装
 
 ```bash
-./scripts/build.sh          # 用 swiftc 编译并 ad-hoc 签名，产出 build/TurboGuard.app
-./scripts/install.sh        # 安装 root 守护进程（需要 sudo 一次）
+./scripts/check-paths.sh    # 静态检查：确认脚本里调用的系统工具路径都存在
+./scripts/build.sh          # swiftc 编译并 ad-hoc 签名，产出 build/TurboGuard.app
+./scripts/install.sh        # 安装 root daemon（需 sudo 一次）
 open build/TurboGuard.app   # 启动菜单栏程序
 ```
+
+`install.sh` 会自动接管旧的 `tbs-boot-wake-update.sh` 方案：把它的 plist 与 daemon 脚本改名为 `.disabled`（不删除，可随时还原），避免两套机制冲突。
+
+安装后请在 Turbo Boost Switcher 里关闭 “Open at Login”。
 
 卸载：
 
@@ -45,31 +64,38 @@ open build/TurboGuard.app   # 启动菜单栏程序
 ./scripts/uninstall.sh
 ```
 
-安装后请在 Turbo Boost Switcher 里关闭 “Open at Login”，避免两套机制冲突。
+卸载只删除 TurboGuard 的 daemon 与 plist，不删 KEXT、不删 Turbo Boost Switcher，也不删用户配置。如需立即恢复睿频：
+
+```bash
+sudo kmutil unload -b com.rugarciap.DisableTurboBoost
+```
 
 ## 菜单栏功能
 
-- 图标：闪电 = 睿频开启；闪电带斜杠 = 睿频已禁用
+- 图标：闪电 = 睿频开启；闪电带斜杠 = 睿频已禁用（单色模板，跟随系统明暗外观）
 - 点击展开：
-  - 当前状态（CPU 型号）
+  - 当前状态 + CPU 型号
   - 禁用睿频
   - 恢复睿频
-  - 自动禁用睿频（开关，控制开机与唤醒两个时刻）
-  - 查看日志
-  - 从菜单栏退出（仅关闭显示，daemon 与睿频禁用不受影响）
+  - 自动禁用睿频（开关，同时控制开机与唤醒两个时刻）
+  - 查看日志…
+  - 从菜单栏退出（只关闭显示，daemon 与睿频禁用不受影响）
 
-手动“恢复睿频”后不会与自动策略冲突：自动策略只控制开机与唤醒这两个时刻。
+「自动禁用」关闭后 daemon 依旧运行、依旧响应手动命令，只是开机与唤醒时不再主动重载 KEXT；睿频状态完全由手动控制。
 
 ## 文件布局
 
 | 路径 | 说明 |
 |---|---|
 | `App/` | SwiftUI 菜单栏程序 |
-| `Daemon/` | root 守护进程脚本与 LaunchDaemon plist |
-| `scripts/` | 构建、安装、卸载脚本 |
-| `~/Library/Application Support/TurboGuard/config` | 自动策略配置 |
+| `Daemon/` | root daemon 脚本与 LaunchDaemon plist |
+| `scripts/` | check-paths / build / install / uninstall 脚本 |
+| `~/Library/Application Support/TurboGuard/config` | 自动禁用开关（`AUTO_DISABLE=1|0`，兼容旧格式） |
+| `~/Library/Application Support/TurboGuard/ipc/` | 命令、结果、状态三个文件 |
 | `/var/log/turboguard.log` | 运行日志 |
+| `/var/log/turboguard-error.log` | 错误日志 |
 
 ## 说明
 
-项目采用 ad-hoc 签名，仅适合本机自用，未做分发签名与公证。
+- 项目采用 ad-hoc 签名，仅适合本机自用，未做分发签名与公证。
+- 依赖 Turbo Boost Switcher 安装的 KEXT；App 升级可能改 KEXT ID，届时 `Constants.swift` 里的 `kextID` 需同步更新。
