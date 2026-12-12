@@ -46,26 +46,35 @@ DisableTurboBoost.kext（内核态）
 - 已安装 Turbo Boost Switcher，并成功关闭过一次睿频，使其 KEXT `com.rugarciap.DisableTurboBoost` 处于 staged/loaded 状态
 - macOS 13+（MenuBarExtra 要求）
 
-## 构建与安装
+## 安装
+
+一句话安装（首次或升级都可以跑，会请求管理员权限）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/HearyShen/TurboGuard/main/scripts/bootstrap.sh | zsh
+```
+
+它会自动：克隆到 `~/.local/share/TurboGuard` → 编译 → 安装 daemon → 把 App 装进 `/Applications`。之后从 **Launchpad** 点 TurboGuard 图标即可打开菜单栏。
+
+手动分步安装（已克隆源码时）：
 
 ```bash
 ./scripts/check-paths.sh    # 静态检查：确认脚本里调用的系统工具路径都存在
 ./scripts/build.sh          # swiftc 编译并 ad-hoc 签名，产出 build/TurboGuard.app
-./scripts/install.sh        # 安装 root daemon（需 sudo 一次）
-open build/TurboGuard.app   # 启动菜单栏程序
+./scripts/install.sh        # 装 daemon + 复制 App 到 /Applications（需 sudo 一次）
 ```
 
 `install.sh` 会自动接管旧的 `tbs-boot-wake-update.sh` 方案：把它的 plist 与 daemon 脚本改名为 `.disabled`（不删除，可随时还原），避免两套机制冲突。
 
 安装后请在 Turbo Boost Switcher 里关闭 “Open at Login”。
 
-卸载：
+卸载（停掉 daemon，并移除 /Applications 里的 App）：
 
 ```bash
-./scripts/uninstall.sh
+~/.local/share/TurboGuard/scripts/uninstall.sh
 ```
 
-卸载只删除 TurboGuard 的 daemon 与 plist，不删 KEXT、不删 Turbo Boost Switcher，也不删用户配置。如需立即恢复睿频：
+卸载只删除 TurboGuard 的 daemon、plist 与 App，不删 KEXT、不删 Turbo Boost Switcher，也不删用户配置和源码目录。如需立即恢复睿频：
 
 ```bash
 sudo kmutil unload -b com.rugarciap.DisableTurboBoost

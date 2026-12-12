@@ -56,14 +56,21 @@ sudo /bin/launchctl bootstrap system "$PLIST_DST"
 /bin/sleep 1
 sudo /bin/launchctl print "system/${LABEL}" >/dev/null 2>&1 || die "LaunchDaemon 加载失败"
 
+say "安装菜单栏 App 到 /Applications（Launchpad 可见）"
+APP_SRC="$ROOT/build/TurboGuard.app"
+[[ -d "$APP_SRC" ]] || die "找不到 $APP_SRC，请先运行 build.sh"
+/bin/rm -rf /Applications/TurboGuard.app
+/bin/cp -R "$APP_SRC" /Applications/TurboGuard.app
+
 cat <<EOF
 
-daemon 安装完成。
-  - 状态文件: $SUPPORT/config
+安装完成。
+  - daemon 与配置: $SUPPORT/config
+  - 菜单栏 App: /Applications/TurboGuard.app（从 Launchpad 打开）
   - 日志: /var/log/turboguard.log
 
 下一步：
-  1. 双击 build/TurboGuard.app 或 open build/TurboGuard.app 启动菜单栏
+  1. 从 Launchpad 打开 TurboGuard，菜单栏出现图标
   2. 关闭 Turbo Boost Switcher 的 "Open at Login"，避免两套机制冲突
   3. 菜单栏图标：闪电=睿频开启，闪电带斜杠=睿频已禁用
 EOF
