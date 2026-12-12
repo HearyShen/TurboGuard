@@ -24,14 +24,6 @@ Intel 睿频用功耗和发热换取有限的性能提升。在 MacBook 的轻�
 - **自动化**：开机 120 秒后、每次唤醒 20 秒后，自动重新禁用
 - **交互层**：菜单栏图标随时显示状态，点一下就能开关；再加一个 `turboguard` 命令做同样的控制和整套的装/卸/升级
 
-## 截图
-
-<div align="center">
-
-<img src="docs/assets/menubar.svg" alt="菜单栏下拉菜单" width="640">
-
-</div>
-
 ## 特性
 
 - **菜单栏状态**：闪电 = 睿频开启，闪电带斜杠 = 已禁用；单色模板图标跟随系统明暗
@@ -169,7 +161,7 @@ sudo kmutil unload -b com.rugarciap.DisableTurboBoost
 | `CLI/` | `turboguard` 命令行工具（运维 + 控制命令） |
 | `Daemon/` | root daemon 脚本与 LaunchDaemon plist（编译时内嵌进 CLI） |
 | `scripts/` | check-paths / build / release / bootstrap / make-icon |
-| `docs/assets/` | logo、菜单演示图、架构图 |
+| `docs/assets/` | logo、架构图 |
 | `.github/workflows/` | CI |
 
 GitHub Release 资产：
