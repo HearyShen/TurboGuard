@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Darwin
 
 struct TurboState {
     var kextLoaded = false
@@ -15,20 +16,44 @@ final class TurboGuardService: ObservableObject {
     @Published var busy = false
 
     private var nextID = 1
-    private var timer: Timer?
+    private var stateSource: DispatchSourceFileSystemObject?
+    private var stateFD: Int32 = -1
 
     init() {
         ensureDirs()
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
-        }
+        watchStateFile()
     }
 
-    deinit { timer?.invalidate() }
+    deinit {
+        stateSource?.cancel()
+        if stateFD >= 0 { close(stateFD) }
+    }
 
     private func ensureDirs() {
         try? FileManager.default.createDirectory(atPath: Constants.ipcDir, withIntermediateDirectories: true)
+    }
+
+    // 事件驱动：daemon 每次重载 KEXT 后写 state 文件，这里收到写事件才刷新
+    // 取代原来的 2 秒 Timer 轮询（那会每 2 秒跑一次 kmutil，实测约 40% 单核）
+    private func watchStateFile() {
+        // 文件不存在时先建空文件，否则 open 失败无法监听
+        if !FileManager.default.fileExists(atPath: Constants.stateFile) {
+            try? "".write(toFile: Constants.stateFile, atomically: true, encoding: .utf8)
+        }
+        stateFD = open(Constants.stateFile, O_EVTONLY)
+        guard stateFD >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: stateFD,
+            eventMask: [.write, .extend],
+            queue: .main
+        )
+        src.setEventHandler { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in self.refresh() }
+        }
+        src.resume()
+        stateSource = src
     }
 
     func refresh() {

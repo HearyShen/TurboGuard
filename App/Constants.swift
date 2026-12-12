@@ -8,6 +8,7 @@ enum Constants {
     static let ipcDir = appSupport + "/ipc"
     static let commandFile = ipcDir + "/command"
     static let resultFile = ipcDir + "/result"
+    static let stateFile = ipcDir + "/state"
     static let configFile = appSupport + "/config"
 
     static let logFile = "/var/log/turboguard.log"

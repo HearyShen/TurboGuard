@@ -11,6 +11,7 @@ IPC_DIR="$SUPPORT/ipc"
 CONFIG="$SUPPORT/config"
 COMMAND_FILE="$IPC_DIR/command"
 RESULT_FILE="$IPC_DIR/result"
+STATE_FILE="$IPC_DIR/state"
 LOG="/var/log/turboguard.log"
 ERRLOG="/var/log/turboguard-error.log"
 
@@ -39,6 +40,15 @@ read_config(){
 write_config(){
   /usr/bin/printf 'AUTO_BOOT=%s\nAUTO_WAKE=%s\n' "$AUTO_BOOT" "$AUTO_WAKE" > "$CONFIG"
   /usr/sbin/chown "$USER_UID" "$CONFIG" 2>/dev/null || true
+}
+
+# 通告 KEXT 状态给菜单栏 App：原地覆盖写（不能 mv 替换，否则 inode 变了监听失效）
+# App 用 DispatchSource 监听这个文件的写事件，收到后才刷新图标 —— 零轮询
+write_state(){
+  local val="off"
+  loaded && val="on"
+  /usr/bin/printf 'kext=%s\n' "$val" > "$STATE_FILE"
+  /usr/sbin/chown "$USER_UID" "$STATE_FILE" 2>/dev/null || true
 }
 
 wake_marker(){
@@ -73,6 +83,7 @@ reload_kext(){
   while (( attempt <= 10 )); do
     if load_kext; then
       log "KEXT loaded (attempt $attempt)"
+      write_state
       return 0
     fi
     err "load attempt $attempt failed"
@@ -114,7 +125,7 @@ handle_command(){
       if reload_kext "cmd:$cmd"; then msg="睿频已禁用"; else ok=false; msg="禁用失败"; fi
       ;;
     enable)
-      if unload_kext; then msg="睿频已恢复"; else ok=false; msg="恢复失败"; fi
+      if unload_kext; then write_state; msg="睿频已恢复"; else ok=false; msg="恢复失败"; fi
       ;;
     set-autoboot)
       [[ "$arg" == "on" ]] && val=1 || val=0
