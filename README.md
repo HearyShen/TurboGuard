@@ -21,7 +21,7 @@ Turbo Boost Switcher 可以免费禁用睿频，但无法自动介入，每次�
                     │ 命令文件
                     ▼
 Root 守护进程（LaunchDaemon，常驻）
-  ├─ 每秒轮询 ipc/command，取走并执行命令，回信到 ipc/result
+  ├─ 每 5 秒轮询 ipc/command，取走并执行命令，回信到 ipc/result
   ├─ 开机 120s 后、唤醒 20s 后重载 KEXT（受自动禁用开关控制）
   ├─ 每次改变 KEXT 状态后写 ipc/state，通知 App 刷新
   └─ 执行 kmutil load/unload com.rugarciap.DisableTurboBoost
@@ -34,7 +34,7 @@ DisableTurboBoost.kext（内核态）
 要点：
 
 - **App 不提权**，只写命令文件；真正的 KEXT 操作由 root daemon 执行。
-- **命令通道**是文件信箱：App 写信、daemon 每秒取信、执行后按编号回信，App 按编号确认。
+- **命令通道**是文件信箱：App 写信、daemon 每 5 秒取信、执行后按编号回信，App 按编号确认。取信间隔从最初的 1 秒调到 5 秒，空闲 CPU 占用从约 0.55% 降到约 0.15% 单核，代价是操作后平均 2.5 秒、最长约 6 秒（含 KEXT 操作本身）生效——对低频操作足够。
 - **状态由 daemon 提供，事件驱动刷新**：daemon 每次操作 KEXT 后都用 `kmutil` 校验是否生效，再把结果（`kext=on/off`）写进 `ipc/state`。App 监听该文件的写事件、直接读内容更新图标，运行时不跑任何 `kmutil`。仅在 App 首次启动且 state 为空时兜底查一次。（早期版本 App 每 2 秒跑一次 `kmutil`，实测约占 40% 单核，已废弃。）
 - 开机/唤醒的重载时机由 daemon 掌管，写 state 后 App 图标自动同步，不会显示过期状态。
 
@@ -54,9 +54,9 @@ DisableTurboBoost.kext（内核态）
 curl -fsSL https://raw.githubusercontent.com/HearyShen/TurboGuard/main/scripts/bootstrap.sh | zsh
 ```
 
-它会自动：克隆到 `~/.local/share/TurboGuard` → 编译 → 安装 daemon → 把 App 装进 `/Applications`。之后从 **Launchpad** 点 TurboGuard 图标即可打开菜单栏。
+它会自动：下载 GitHub Release 里的**预编译包** → 解压到 `~/.local/share/TurboGuard` → 安装 daemon → 把 App 装进 `/Applications`。**不需要 git、不需要 Xcode 命令行工具**。若下载失败（如无网络/Release 缺失）会回退到源码编译。之后从 **Launchpad** 点 TurboGuard 图标即可打开菜单栏。
 
-手动分步安装（已克隆源码时）：
+手动分步安装（已克隆源码、想自己编译时）：
 
 ```bash
 ./scripts/check-paths.sh    # 静态检查：确认脚本里调用的系统工具路径都存在
@@ -99,7 +99,8 @@ sudo kmutil unload -b com.rugarciap.DisableTurboBoost
 |---|---|
 | `App/` | SwiftUI 菜单栏程序 |
 | `Daemon/` | root daemon 脚本与 LaunchDaemon plist |
-| `scripts/` | check-paths / build / install / uninstall 脚本 |
+| `scripts/` | check-paths / build / install / uninstall / release / bootstrap 脚本 |
+| GitHub Release `TurboGuard.tar.gz` | 预编译分发包（App + daemon + 安装脚本），bootstrap 优先下载它 |
 | `~/Library/Application Support/TurboGuard/config` | 自动禁用开关（`AUTO_DISABLE=1|0`，兼容旧格式） |
 | `~/Library/Application Support/TurboGuard/ipc/` | 命令、结果、状态三个文件 |
 | `/var/log/turboguard.log` | 运行日志 |
