@@ -6,8 +6,9 @@ APP="$ROOT/build/TurboGuard.app"
 CONTENTS="$APP/Contents/MacOS"
 
 echo "==> 编译 SwiftUI App"
-mkdir -p "$CONTENTS"
+mkdir -p "$CONTENTS" "$APP/Contents/Resources"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 swiftc -parse-as-library -O \
   "$ROOT/App/main.swift" \
