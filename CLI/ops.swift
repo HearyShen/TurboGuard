@@ -4,6 +4,11 @@ import Foundation
 // daemon 模板与 plist 由 build.sh 生成到 Embedded.swift，编译进二进制，运行时不依赖源码目录。
 
 func ensureRoot() {
+    // 先非交互检测：凭证已缓存则直接通过，避免不必要的密码提示
+    let cached = run("/usr/bin/sudo", ["-n", "true"])
+    if cached.code == 0 { return }
+    // 未缓存：交互式提权。stdio 已在 run() 里显式接到终端，能正常显示提示并读密码
+    say("需要管理员权限，请输入开机密码：")
     let r = run("/usr/bin/sudo", ["-v"])
     if r.code != 0 { die("未能获取管理员权限") }
 }

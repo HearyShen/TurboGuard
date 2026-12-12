@@ -135,6 +135,9 @@ handle_command(){
       # set-autoboot/set-autowake 为旧命令别名，兼容旧版 App
       [[ "$arg" == "on" ]] && val=1 || val=0
       AUTO_DISABLE="$val"; write_config
+      # 触发 state 写事件，让菜单栏 App 重新读取 config 同步开关显示
+      # （App 监听 ipc/state；只改 config 它收不到通知）
+      write_state
       msg="自动禁用=$([[ "$AUTO_DISABLE" == 1 ]] && echo 开 || echo 关)"
       ;;
     *) ok=false; msg="未知命令: $cmd" ;;

@@ -41,6 +41,11 @@ func run(_ path: String, _ args: [String], capture: Bool = false) -> (code: Int3
         data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
     } else {
+        // 显式把标准流接到当前终端，否则 Swift Process 启动的 sudo 可能拿不到 TTY，
+        // 无法显示 Password: 提示、也读不到输入，表现为卡在提权。
+        p.standardInput = FileHandle.standardInput
+        p.standardOutput = FileHandle.standardOutput
+        p.standardError = FileHandle.standardError
         do { try p.run() } catch { return (-1, "\(error)") }
         p.waitUntilExit()
     }
