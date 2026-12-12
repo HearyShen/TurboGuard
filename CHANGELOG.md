@@ -2,6 +2,19 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。完整提交历史见 [Git log](https://github.com/HearyShen/TurboGuard/commits/main)。
 
+## [1.1.8] - 2026-12-12
+
+### Fixed
+- 修复 CLI `parseKV` 丢失空值的问题（`message=` 为空时无法解析）
+
+### Changed
+- CLI 纯逻辑抽到 `CLI/Core.swift`，与单元测试共用同一份实现，便于回归验证
+
+### Added（项目基建，不影响软件行为）
+- GitHub Actions CI：编译 + 单元测试 + 集成测试 + 签名验证
+- `scripts/test.sh` 一键本地测试；MIT License、CONTRIBUTING、README 徽章与架构图
+- 分支策略：main 受保护，feature 分支经 PR + CI + 审批合并
+
 ## [1.1.7] - 2026-12-12
 
 ### Fixed
