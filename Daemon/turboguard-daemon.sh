@@ -18,7 +18,7 @@ ERRLOG="/var/log/turboguard-error.log"
 BOOT_DELAY=120
 WAKE_DELAY=20
 POLL_INTERVAL=10
-CMD_INTERVAL=1
+CMD_INTERVAL=5
 AUTO_DISABLE=1
 
 log(){ /bin/echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*" >> "$LOG"; }
