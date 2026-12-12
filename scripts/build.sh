@@ -28,12 +28,14 @@ import sys, base64, pathlib
 root = pathlib.Path(sys.argv[1])
 daemon = (root / "Daemon/turboguard-daemon.sh").read_text()
 plist = (root / "Daemon/com.local.turboguard.plist").read_text()
+version = (root / "VERSION").read_text().strip()
 d = base64.b64encode(daemon.encode()).decode()
 p = base64.b64encode(plist.encode()).decode()
 src = f'''// 由 scripts/build.sh 自动生成，勿手改
 import Foundation
 
 enum Embedded {{
+    static let version = "{version}"
     static let daemonScript = String(data: Data(base64Encoded: "{d}")!, encoding: .utf8)!
     static let plist = String(data: Data(base64Encoded: "{p}")!, encoding: .utf8)!
 }}

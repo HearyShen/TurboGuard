@@ -7,8 +7,9 @@
 set -euo pipefail
 
 ROOT="${0:A:h:h}"
-TAG="${1:-v1.0.0}"
 REPO="HearyShen/TurboGuard"
+# 版本号单一来源：VERSION 文件；命令行参数可覆盖
+TAG="${1:-v$(cat "$ROOT/VERSION")}"
 
 say(){ printf '\n==> %s\n' "$*"; }
 die(){ printf '\n错误: %s\n' "$*" >&2; exit 1; }

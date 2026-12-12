@@ -3,7 +3,7 @@ import Foundation
 // TurboGuard CLI —— 控制命令离线走 ipc 文件协议；运维命令内嵌 daemon/plist、按需下载 App。
 // 设计为单文件、无外部依赖，swiftc 直接编译。
 
-let version = "1.0.0"
+let version = Embedded.version
 let label = "com.local.turboguard"
 let kextID = "com.rugarciap.DisableTurboBoost"
 let releaseBase = "https://github.com/HearyShen/TurboGuard/releases/latest/download"
