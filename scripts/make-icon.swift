@@ -85,10 +85,9 @@ func render(_ px: Int) -> CGImage? {
     let sz = styled.size
     let ix = (base - sz.width) / 2
     let iy = (base - sz.height) / 2
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(cgContext: big, flipped: true)
-    styled.draw(in: NSRect(x: ix, y: base - iy - sz.height, width: sz.width, height: sz.height))
-    NSGraphicsContext.restoreGraphicsState()
+    // 转成 CGImage 后用 CoreGraphics 直接绘制：CGContext 是左下原点，不会再被 NSImage 翻转
+    guard let boltCG = styled.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+    big.draw(boltCG, in: CGRect(x: ix, y: iy, width: sz.width, height: sz.height))
 
     big.restoreGState()
     guard let bigImg = big.makeImage() else { return nil }
