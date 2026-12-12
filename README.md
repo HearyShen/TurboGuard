@@ -48,33 +48,47 @@ DisableTurboBoost.kext（内核态）
 
 ## 安装
 
-一句话安装（首次或升级都可以跑，会请求管理员权限）：
+一句话安装（会请求管理员权限）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/HearyShen/TurboGuard/main/scripts/bootstrap.sh | zsh
 ```
 
-它会自动：下载 GitHub Release 里的**预编译包** → 解压到 `~/.local/share/TurboGuard` → 安装 daemon → 把 App 装进 `/Applications`。**不需要 git、不需要 Xcode 命令行工具**。若下载失败（如无网络/Release 缺失）会回退到源码编译。之后从 **Launchpad** 点 TurboGuard 图标即可打开菜单栏。
+bootstrap 只做一件事：从 GitHub Release 下载 `turboguard` CLI 到临时目录，交给它完成安装。**不需要 git、不需要 Xcode 命令行工具，本机也不会留下任何源码目录**。CLI 的 `install` 会：安装内嵌的 root daemon 与 plist → 按需下载 App 装进 `/Applications` → 把 CLI 自身装到 `/usr/local/bin` → 加载 daemon。之后从 **Launchpad** 点 TurboGuard 图标即可打开菜单栏。
 
 手动分步安装（已克隆源码、想自己编译时）：
 
 ```bash
 ./scripts/check-paths.sh    # 静态检查：确认脚本里调用的系统工具路径都存在
-./scripts/build.sh          # swiftc 编译并 ad-hoc 签名，产出 build/TurboGuard.app
-./scripts/install.sh        # 装 daemon + 复制 App 到 /Applications（需 sudo 一次）
+./scripts/build.sh          # 编译并 ad-hoc 签名，产出 build/TurboGuard.app 与 build/turboguard
+./build/turboguard install  # CLI 自行安装整套（需 sudo 一次）
 ```
 
-`install.sh` 会自动接管旧的 `tbs-boot-wake-update.sh` 方案：把它的 plist 与 daemon 脚本改名为 `.disabled`（不删除，可随时还原），避免两套机制冲突。
+安装会自动接管旧的 `tbs-boot-wake-update.sh` 方案：把它的 plist 与 daemon 脚本改名为 `.disabled`（不删除，可随时还原），避免两套机制冲突。安装后请在 Turbo Boost Switcher 里关闭 “Open at Login”。
 
-安装后请在 Turbo Boost Switcher 里关闭 “Open at Login”。
+## turboguard CLI
 
-卸载（停掉 daemon，并移除 /Applications 里的 App）：
+CLI 是控制中心，菜单栏 App 只是显示层。控制命令完全离线（读写命令信箱，不联网、不依赖源码目录）：
 
 ```bash
-~/.local/share/TurboGuard/scripts/uninstall.sh
+turboguard status           # 睿频状态 + 自动禁用开关 + daemon 安装状态
+turboguard disable          # 禁用睿频
+turboguard enable           # 恢复睿频
+turboguard auto on|off      # 开关自动禁用（开机与唤醒）
+turboguard logs             # 查看最近 40 行日志
+turboguard upgrade          # 从 Release 升级 CLI、daemon 与 App
+turboguard uninstall        # 彻底卸载（含 CLI 自身）
+turboguard help             # 帮助
 ```
 
-卸载只删除 TurboGuard 的 daemon、plist 与 App，不删 KEXT、不删 Turbo Boost Switcher，也不删用户配置和源码目录。如需立即恢复睿频：
+卸载（`uninstall` 会删除 daemon、plist、App、配置、日志和 CLI 自身，系统无残留；不删 KEXT 与 Turbo Boost Switcher）：
+
+```bash
+turboguard uninstall
+# 以后重装：重新跑一次上面的 bootstrap 一句话命令
+```
+
+如需立即恢复睿频：
 
 ```bash
 sudo kmutil unload -b com.rugarciap.DisableTurboBoost
@@ -96,12 +110,30 @@ sudo kmutil unload -b com.rugarciap.DisableTurboBoost
 
 ## 文件布局
 
+仓库源码：
+
 | 路径 | 说明 |
 |---|---|
 | `App/` | SwiftUI 菜单栏程序 |
-| `Daemon/` | root daemon 脚本与 LaunchDaemon plist |
-| `scripts/` | check-paths / build / install / uninstall / release / bootstrap 脚本 |
-| GitHub Release `TurboGuard.tar.gz` | 预编译分发包（App + daemon + 安装脚本），bootstrap 优先下载它 |
+| `CLI/` | turboguard 命令行工具（运维 + 控制命令） |
+| `Daemon/` | root daemon 脚本与 LaunchDaemon plist（编译时内嵌进 CLI） |
+| `scripts/` | check-paths / build / release / bootstrap / make-icon 脚本 |
+
+GitHub Release 资产：
+
+| 资产 | 说明 |
+|---|---|
+| `turboguard` | CLI 二进制，bootstrap 首次下载、upgrade 自更新 |
+| `TurboGuard.app.tar.gz` | 菜单栏 App，CLI install/upgrade 按需下载 |
+
+安装后的机器（**无源码目录残留**）：
+
+| 路径 | 说明 |
+|---|---|
+| `/usr/local/bin/turboguard` | CLI（控制中心） |
+| `/Applications/TurboGuard.app` | 菜单栏 App（显示层） |
+| `/usr/local/sbin/turboguard-daemon` | root daemon |
+| `/Library/LaunchDaemons/com.local.turboguard.plist` | 开机自启配置 |
 | `~/Library/Application Support/TurboGuard/config` | 自动禁用开关（`AUTO_DISABLE=1|0`，兼容旧格式） |
 | `~/Library/Application Support/TurboGuard/ipc/` | 命令、结果、状态三个文件 |
 | `/var/log/turboguard.log` | 运行日志 |

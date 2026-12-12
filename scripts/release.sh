@@ -1,11 +1,13 @@
 #!/bin/zsh
-# 开发者用：编译 App → 打预编译分发包 → 发布到 GitHub Release
+# 开发者用：编译 App+CLI → 打分发包 → 发布到 GitHub Release
 # 用法: ./scripts/release.sh [版本号，默认 v1.0.0]
+# Release 资产：
+#   turboguard             CLI 二进制（bootstrap 首次下载、upgrade 自更新）
+#   TurboGuard.app.tar.gz  菜单栏 App（CLI install/upgrade 按需下载）
 set -euo pipefail
 
 ROOT="${0:A:h:h}"
 TAG="${1:-v1.0.0}"
-ASSET="TurboGuard.tar.gz"
 REPO="HearyShen/TurboGuard"
 
 say(){ printf '\n==> %s\n' "$*"; }
@@ -16,34 +18,42 @@ gh auth status >/dev/null 2>&1 || die "请先 gh auth login"
 
 cd "$ROOT"
 
-say "编译 App（含静态检查）"
+say "编译 App + CLI（含静态检查）"
 ./scripts/check-paths.sh
 ./scripts/build.sh
 
-say "打包预编译分发包"
+say "准备发布资产"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-STAGE="$WORK/TurboGuard"
-mkdir -p "$STAGE/build" "$STAGE/Daemon" "$STAGE/scripts"
-cp -R build/TurboGuard.app "$STAGE/build/"
-cp Daemon/turboguard-daemon.sh Daemon/com.local.turboguard.plist "$STAGE/Daemon/"
-cp scripts/install.sh scripts/uninstall.sh "$STAGE/scripts/"
-tar -czf "$WORK/$ASSET" -C "$WORK" TurboGuard
-
-say "去掉隔离属性（下载的压缩包会带 quarantine）"
-xattr -dr com.apple.quarantine "$WORK/$ASSET" 2>/dev/null || true
-ls -lh "$WORK/$ASSET"
+cp build/turboguard "$WORK/turboguard"
+# App 单独打包，CLI install 解压后复制到 /Applications
+tar -czf "$WORK/TurboGuard.app.tar.gz" -C build TurboGuard.app
+xattr -dr com.apple.quarantine "$WORK/turboguard" "$WORK/TurboGuard.app.tar.gz" 2>/dev/null || true
+ls -lh "$WORK"/turboguard "$WORK"/TurboGuard.app.tar.gz
 
 say "发布 Release $TAG"
+ASSETS=("$WORK/turboguard" "$WORK/TurboGuard.app.tar.gz")
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-  gh release upload "$TAG" "$WORK/$ASSET" --clobber --repo "$REPO"
+  # 覆盖更新两个资产
+  for a in "${ASSETS[@]}"; do
+    gh release upload "$TAG" "$a" --clobber --repo "$REPO"
+  done
+  # 清理旧架构遗留资产（若存在）
+  gh release delete-asset "$TAG" TurboGuard.tar.gz --repo "$REPO" >/dev/null 2>&1 || true
 else
-  gh release create "$TAG" "$WORK/$ASSET" --repo "$REPO" \
+  gh release create "$TAG" "${ASSETS[@]}" --repo "$REPO" \
     --title "TurboGuard $TAG" \
-    --notes "预编译菜单栏 App + root daemon。适用于 macOS 13+ 的 Intel Mac。
+    --notes "Intel Mac 睿频管理工具：菜单栏 App + turboguard CLI。适用于 macOS 13+。
 
-一句话安装：
+一句话安装（下载 CLI → CLI 自行安装 App 与 daemon）：
 curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/bootstrap.sh | zsh
+
+安装后：
+  turboguard status          查看睿频状态
+  turboguard disable|enable  禁用/恢复睿频
+  turboguard auto on|off     开关自动禁用
+  turboguard upgrade         升级到最新版
+  turboguard uninstall       彻底卸载（含 CLI 自身）
 
 前提：已用 Turbo Boost Switcher 成功关闭过一次睿频（使其 KEXT 处于 staged 状态）。"
 fi

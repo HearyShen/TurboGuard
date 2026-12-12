@@ -1,0 +1,155 @@
+import Foundation
+
+// TurboGuard CLI —— 控制命令离线走 ipc 文件协议；运维命令内嵌 daemon/plist、按需下载 App。
+// 设计为单文件、无外部依赖，swiftc 直接编译。
+
+let version = "1.0.0"
+let label = "com.local.turboguard"
+let kextID = "com.rugarciap.DisableTurboBoost"
+let releaseBase = "https://github.com/HearyShen/TurboGuard/releases/latest/download"
+let appTarURL = "\(releaseBase)/TurboGuard.app.tar.gz"
+
+let home = NSHomeDirectory()
+let appSupport = home + "/Library/Application Support/TurboGuard"
+let ipcDir = appSupport + "/ipc"
+let commandFile = ipcDir + "/command"
+let resultFile = ipcDir + "/result"
+let stateFile = ipcDir + "/state"
+let configFile = appSupport + "/config"
+let logFile = "/var/log/turboguard.log"
+let daemonPath = "/usr/local/sbin/turboguard-daemon"
+let plistPath = "/Library/LaunchDaemons/com.local.turboguard.plist"
+let cliPath = "/usr/local/bin/turboguard"
+let appPath = "/Applications/TurboGuard.app"
+
+func say(_ s: String) { print(s) }
+func step(_ s: String) { print("\n==> \(s)") }
+func die(_ s: String) -> Never { fputs("错误: \(s)\n", stderr); exit(1) }
+
+func run(_ path: String, _ args: [String], capture: Bool = false) -> (code: Int32, out: String) {
+    let p = Process()
+    p.launchPath = path
+    p.arguments = args
+    let pipe = Pipe()
+    if capture { p.standardOutput = pipe; p.standardError = pipe }
+    do { try p.run() } catch { return (-1, "\(error)") }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+}
+
+func parseKV(_ s: String) -> [String: String] {
+    var r: [String: String] = [:]
+    for line in s.split(separator: "\n") {
+        let kv = line.split(separator: "=", maxSplits: 1)
+        if kv.count == 2 { r[String(kv[0])] = String(kv[1]) }
+    }
+    return r
+}
+
+func readConfigAuto() -> Bool? {
+    guard let s = try? String(contentsOfFile: configFile, encoding: .utf8) else { return nil }
+    let kv = parseKV(s)
+    if let v = kv["AUTO_DISABLE"] { return v == "1" }
+    if let b = kv["AUTO_BOOT"], let w = kv["AUTO_WAKE"] { return b == "1" && w == "1" }
+    return nil
+}
+
+func readState() -> Bool? {
+    guard let s = try? String(contentsOfFile: stateFile, encoding: .utf8) else { return nil }
+    guard let v = parseKV(s)["kext"] else { return nil }
+    return v == "on"
+}
+
+// 写命令信箱并等待带编号的回信（守护进程通常 5 秒轮询一次）
+func send(_ cmd: String, timeout: TimeInterval = 30) -> (ok: Bool, message: String) {
+    try? FileManager.default.createDirectory(atPath: ipcDir, withIntermediateDirectories: true)
+    let id = Int(Date().timeIntervalSince1970 * 1000)
+    let content = "id=\(id)\ncmd=\(cmd)\n"
+    do { try content.write(toFile: commandFile, atomically: true, encoding: .utf8) }
+    catch { return (false, "写命令失败: \(error)") }
+
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.2)
+        if let s = try? String(contentsOfFile: resultFile, encoding: .utf8) {
+            let kv = parseKV(s)
+            if Int(kv["id"] ?? "") == id {
+                let ok = kv["ok"] == "true"
+                return (ok, kv["message"] ?? (ok ? "已执行" : "执行失败"))
+            }
+        }
+    }
+    return (false, "超时：守护进程未响应，请确认已安装并运行")
+}
+
+func cmdStatus() {
+    let cpu = run("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"], capture: true).out
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let kext = readState()
+    let auto = readConfigAuto()
+    say("TurboGuard \(version)")
+    say("  CPU:        \(cpu.isEmpty ? "未知" : cpu)")
+    say("  睿频状态:   \(kext == true ? "已禁用" : kext == false ? "开启" : "未知")")
+    say("  自动禁用:   \(auto == true ? "开启" : auto == false ? "关闭" : "未知")")
+    let installed = FileManager.default.fileExists(atPath: daemonPath)
+    say("  daemon:     \(installed ? "已安装" : "未安装")")
+}
+
+func cmdControl(_ cmd: String) {
+    let r = send(cmd)
+    say(r.message)
+    if !r.ok { exit(1) }
+}
+
+func cmdLogs() {
+    guard FileManager.default.fileExists(atPath: logFile) else { die("日志文件不存在，daemon 可能未安装") }
+    let r = run("/usr/bin/tail", ["-n", "40", logFile], capture: true)
+    say(r.out.isEmpty ? "(日志为空)" : r.out)
+}
+
+func usage() {
+    say("""
+    TurboGuard \(version) —— Intel Mac 睿频管理
+
+    用法: turboguard <命令>
+
+    查看:
+      status              显示睿频状态、自动禁用开关、daemon 安装状态
+      logs                查看最近 40 行运行日志
+
+    控制（离线，写命令信箱）:
+      disable             禁用睿频
+      enable              恢复睿频
+      auto on|off         开/关自动禁用（开机与唤醒）
+
+    运维（需管理员权限）:
+      install             安装 daemon + 菜单栏 App
+      upgrade             从 GitHub Release 升级到最新版
+      uninstall           卸载整套（含 CLI 自身）
+
+      help                显示本帮助
+      version             显示版本号
+    """)
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+let cmd = args.first ?? "help"
+switch cmd {
+case "status":   cmdStatus()
+case "disable":  cmdControl("disable")
+case "enable":   cmdControl("enable")
+case "auto":
+    guard args.count == 2, ["on", "off"].contains(args[1]) else { die("用法: turboguard auto on|off") }
+    cmdControl("set-auto \(args[1])")
+case "logs":     cmdLogs()
+case "install":  opInstall()
+case "upgrade":  opUpgrade()
+case "uninstall": opUninstall()
+case "version":  say(version)
+case "help", "-h", "--help": usage()
+default:
+    fputs("未知命令: \(cmd)\n", stderr)
+    usage()
+    exit(1)
+}
