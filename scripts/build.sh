@@ -10,12 +10,17 @@ echo "==> 编译 SwiftUI App"
 mkdir -p "$CONTENTS" "$APP/Contents/Resources"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+# 版本号单一来源：VERSION 文件，注入 Info.plist
+VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VER" "$APP/Contents/Info.plist"
 
 swiftc -parse-as-library -O \
   "$ROOT/App/main.swift" \
   "$ROOT/App/StatusBarView.swift" \
   "$ROOT/App/TurboGuardService.swift" \
   "$ROOT/App/Constants.swift" \
+  "$ROOT/CLI/Core.swift" \
   -o "$CONTENTS/TurboGuard"
 
 echo "==> ad-hoc 签名 App"

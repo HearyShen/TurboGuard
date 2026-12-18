@@ -1,8 +1,12 @@
 import Foundation
 import Darwin
 
-// TurboGuard CLI —— 控制命令离线走 ipc 文件协议；运维命令内嵌 daemon/plist、按需下载 App。
-// 设计为单文件、无外部依赖，swiftc 直接编译。
+// TurboGuard CLI —— 控制命令走 IPC 文件协议；运维命令内嵌 daemon/plist、按需下载 App。
+// 设计为无外部依赖，swiftc 直接编译。
+//
+// IPC 目录划分（安全边界）：
+//   - 用户目录 ~/Library/Application Support/TurboGuard/ipc：只放用户写给 root 的 cmd-<id> 命令文件
+//   - root 目录 /Library/Application Support/TurboGuard：存放 root daemon 产出的 config / ipc/state / ipc/result-<id>，用户只读
 
 let version = Embedded.version
 let label = "com.local.turboguard"
@@ -12,12 +16,15 @@ let appTarURL = "\(releaseBase)/TurboGuard.app.tar.gz"
 let latestVersionURL = "\(releaseBase)/latest-version"
 
 let home = NSHomeDirectory()
-let appSupport = home + "/Library/Application Support/TurboGuard"
-let ipcDir = appSupport + "/ipc"
-let commandFile = ipcDir + "/command"
-let resultFile = ipcDir + "/result"
-let stateFile = ipcDir + "/state"
-let configFile = appSupport + "/config"
+let userSupport = home + "/Library/Application Support/TurboGuard"
+let userIPC = userSupport + "/ipc"
+let legacyConfigFile = userSupport + "/config"
+
+let rootSupport = "/Library/Application Support/TurboGuard"
+let rootIPC = rootSupport + "/ipc"
+let configFile = rootSupport + "/config"
+let stateFile = rootIPC + "/state"
+
 let logFile = "/var/log/turboguard.log"
 let daemonPath = "/usr/local/sbin/turboguard-daemon"
 let plistPath = "/Library/LaunchDaemons/com.local.turboguard.plist"
@@ -104,8 +111,14 @@ func sudoRun(_ args: [String], capture: Bool = false) -> (code: Int32, out: Stri
 }
 
 func readConfigAuto() -> Bool? {
-    guard let s = try? String(contentsOfFile: configFile, encoding: .utf8) else { return nil }
-    return TurboCore.autoDisable(fromConfig: s)
+    if let s = try? String(contentsOfFile: configFile, encoding: .utf8) {
+        return TurboCore.autoDisable(fromConfig: s)
+    }
+    // 兼容旧版：config 还在用户目录
+    if let s = try? String(contentsOfFile: legacyConfigFile, encoding: .utf8) {
+        return TurboCore.autoDisable(fromConfig: s)
+    }
+    return nil
 }
 
 func readState() -> Bool? {
@@ -113,18 +126,28 @@ func readState() -> Bool? {
     return TurboCore.kextLoaded(fromState: s)
 }
 
-// 写命令信箱并等待带编号的回信（守护进程通常 5 秒轮询一次）
-func send(_ cmd: String, timeout: TimeInterval = 30) -> (ok: Bool, message: String) {
-    try? FileManager.default.createDirectory(atPath: ipcDir, withIntermediateDirectories: true)
-    let id = Int(Date().timeIntervalSince1970 * 1000)
+// 生成全局唯一命令 id：毫秒时间戳 + pid 尾数（避免 App/CLI 或并发进程撞号）
+func newCommandID() -> Int {
+    let ms = Int(Date().timeIntervalSince1970 * 1000)
+    return ms * 1000 + Int(getpid() % 1000)
+}
+
+// 写命令信箱（独立文件 cmd-<id>）并等待同 id 回执 result-<id>（守护进程通常 5 秒轮询一次）
+func send(_ cmd: String, timeout: TimeInterval = 45) -> (ok: Bool, message: String) {
+    let fm = FileManager.default
+    try? fm.createDirectory(atPath: userIPC, withIntermediateDirectories: true)
+    let id = newCommandID()
+    let cmdPath = userIPC + "/cmd-\(id)"
+    let resultPath = rootIPC + "/result-\(id)"
     let content = TurboCore.makeCommand(id: id, cmd: cmd)
-    do { try content.write(toFile: commandFile, atomically: true, encoding: .utf8) }
+    do { try content.write(toFile: cmdPath, atomically: true, encoding: .utf8) }
     catch { return (false, "写命令失败: \(error)") }
+    defer { try? fm.removeItem(atPath: cmdPath) }
 
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
         Thread.sleep(forTimeInterval: 0.2)
-        if let s = try? String(contentsOfFile: resultFile, encoding: .utf8) {
+        if let s = try? String(contentsOfFile: resultPath, encoding: .utf8) {
             let result = TurboCore.parseResult(s)
             if result.id == id { return (result.ok, result.message) }
         }
@@ -135,7 +158,7 @@ func send(_ cmd: String, timeout: TimeInterval = 30) -> (ok: Bool, message: Stri
 func cmdStatus() {
     let cpu = run("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"], capture: true).out
         .trimmingCharacters(in: .whitespacesAndNewlines)
-    // 优先读 daemon 写出的 state；state 为空（如刚卸载重装、daemon 还没写）时用 kmutil 兜底查一次
+    // 优先读 daemon 写出的 root state；state 为空（如刚卸载重装、daemon 还没写）时用 kmutil 兜底查一次
     var kext = readState()
     if kext == nil {
         let out = run("/usr/bin/kmutil", ["showloaded"], capture: true).out
@@ -178,7 +201,7 @@ func usage() {
       auto-disable on|off 开/关自动禁用（开机与唤醒）
 
     运维（需管理员权限）:
-      install             安装 daemon + 菜单栏 App
+      install             安装/修复 daemon + 菜单栏 App
       upgrade             从 GitHub Release 升级到最新版
       uninstall           卸载整套（含 CLI 自身）
 

@@ -20,10 +20,18 @@ struct StatusBarView: View {
             }
             .padding(.vertical, 8)
 
+            if !service.lastMessage.isEmpty {
+                Text(service.lastMessage)
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+                    .padding(.bottom, 6)
+            }
+
             Divider()
 
             Button("禁用睿频") {
-                Task { await service.send("reload") }
+                Task { await service.send("disable") }
             }
             Button("恢复睿频") {
                 Task { await service.send("enable") }

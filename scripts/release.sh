@@ -37,7 +37,7 @@ ls -lh "$WORK"/turboguard "$WORK"/TurboGuard.app.tar.gz "$WORK"/latest-version
 say "发布 Release $TAG"
 ASSETS=("$WORK/turboguard" "$WORK/TurboGuard.app.tar.gz" "$WORK/latest-version")
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-  # 覆盖更新两个资产
+  # 覆盖更新全部资产
   for a in "${ASSETS[@]}"; do
     gh release upload "$TAG" "$a" --clobber --repo "$REPO"
   done

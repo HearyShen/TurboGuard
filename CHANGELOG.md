@@ -2,6 +2,28 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。完整提交历史见 [Git log](https://github.com/HearyShen/TurboGuard/commits/main)。
 
+## [1.1.9] - 2026-12-18
+
+### Security
+- 重构 IPC 安全边界：`state` / `result-<id>` / `config` 迁到 root 拥有（0755）的 `/Library/Application Support/TurboGuard/`，daemon 不再向用户可写目录写任何文件；修复 `write_state` / `write_config` 跟随符号链接 + `chown` 导致的本地提权链
+- 命令改为独立文件 `cmd-<id>`：`id` 必须为纯数字且与文件名一致，只接受属主为安装用户、非符号链接的普通文件；修复 `respond` 因 `id` 未校验导致的路径穿越写入
+- 回执按 `id` 隔离为 `result-<id>`（root 目录、用户只读），daemon 定期清理过期回执
+
+### Fixed
+- 修复 App 重启后命令 `id` 从 1 重新计数、被 daemon `LAST_CMD_ID` 去重吞掉或命中旧回执的问题：App 与 CLI 统一用毫秒时间戳 + pid 生成全局唯一 id
+- 统一旧格式配置 `AUTO_BOOT` / `AUTO_WAKE` 语义（daemon 与 CLI / App 一致：两者都为 1 才算开）
+- daemon 启动时自动把旧版用户目录 `config` 迁移到 root 目录（校验属主、非符号链接、体积很小）
+- App 直接复用 `CLI/Core.swift`（同步 `parseKV` 空值修复），删除重复解析实现
+- App 菜单展示 `lastMessage`：操作失败 / 超时不再静默不可见
+- `upgrade` 改用数字逐段版本比较，本地较新时不会被“降级”；安装前先退出运行中的 App；关键 sudo 步骤检查返回码；`launchctl print` 增加重试
+- KEXT 重载最坏耗时压到约 20s（最多 6 次尝试），CLI / App 回执超时提高到 45s，避免失败路径误报「守护进程未响应」；`set-auto` 非法参数返回 `ok=false`
+- `wake_marker` 从 `kern.waketime` 提取 `sec` 整数，解析更稳
+- 构建时从 `VERSION` 注入 App `Info.plist` 版本号（此前硬编码 0.1）
+- 移除与 CLI 行为不一致的遗留脚本 `scripts/install.sh`、`scripts/uninstall.sh`
+
+### Added
+- 测试补充：旧配置迁移与 AND 语义、非法 id 路径穿越、符号链接命令拒绝、`isRemoteNewer` 版本比较单测
+
 ## [1.1.8] - 2026-12-12
 
 ### Fixed
