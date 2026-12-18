@@ -21,11 +21,16 @@ struct StatusBarView: View {
             .padding(.vertical, 8)
 
             if !service.lastMessage.isEmpty {
-                Text(service.lastMessage)
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-                    .lineLimit(2)
-                    .padding(.bottom, 6)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundColor(.orange)
+                    Text(service.lastMessage)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                }
+                .padding(.bottom, 6)
             }
 
             Divider()
