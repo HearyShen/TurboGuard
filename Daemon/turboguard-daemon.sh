@@ -1,17 +1,24 @@
 #!/bin/zsh
 # TurboGuard root daemon
-# install.sh 会把 __USER_HOME__ / __USER_UID__ 替换后安装到 /usr/local/sbin
+# install（CLI）会把 __USER_HOME__ / __USER_UID__ 替换后安装到 /usr/local/sbin
+#
+# 安全边界：
+#   - 用户目录（$USER_SUPPORT/ipc）只是「命令投递箱」：root 只读，校验属主/类型/文件名后删除，
+#     绝不向用户可写目录写任何文件（防 symlink、路径穿越与 chown 提权）
+#   - root 产出的 state / result-<id> / config 一律写在 root 拥有、0755 的 $ROOT_SUPPORT 下，用户只读
+#   - 命令文件名 cmd-<id> 必须与内容 id 一致且为纯数字；回执按 id 隔离，避免串号与陈旧回执
 set -u
 
 KEXT_ID="com.rugarciap.DisableTurboBoost"
 USER_HOME="__USER_HOME__"
 USER_UID="__USER_UID__"
-SUPPORT="$USER_HOME/Library/Application Support/TurboGuard"
-IPC_DIR="$SUPPORT/ipc"
-CONFIG="$SUPPORT/config"
-COMMAND_FILE="$IPC_DIR/command"
-RESULT_FILE="$IPC_DIR/result"
-STATE_FILE="$IPC_DIR/state"
+USER_SUPPORT="$USER_HOME/Library/Application Support/TurboGuard"
+USER_IPC="$USER_SUPPORT/ipc"
+ROOT_SUPPORT="/Library/Application Support/TurboGuard"
+ROOT_IPC="$ROOT_SUPPORT/ipc"
+CONFIG="$ROOT_SUPPORT/config"
+LEGACY_CONFIG="$USER_SUPPORT/config"
+STATE_FILE="$ROOT_IPC/state"
 LOG="/var/log/turboguard.log"
 ERRLOG="/var/log/turboguard-error.log"
 
@@ -19,49 +26,99 @@ BOOT_DELAY=120
 WAKE_DELAY=20
 POLL_INTERVAL=10
 CMD_INTERVAL=5
+MAX_LOAD_ATTEMPTS=6
 AUTO_DISABLE=1
 
 log(){ /bin/echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*" >> "$LOG"; }
 err(){ /bin/echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*" >> "$ERRLOG"; }
 loaded(){ /usr/bin/kmutil showloaded 2>/dev/null | /usr/bin/grep -Fq "$KEXT_ID"; }
 
+ensure_dirs(){
+  # 正常情况下由 CLI install 以 root:wheel 0755 创建；这里兜底并校正权限
+  /bin/mkdir -p "$ROOT_IPC" 2>/dev/null || true
+  /bin/chmod 0755 "$ROOT_SUPPORT" "$ROOT_IPC" 2>/dev/null || true
+}
+
 read_config(){
+  # 仅读取 root 拥有的 $CONFIG。兼容旧格式 AUTO_BOOT/AUTO_WAKE：
+  # 两者都为 1 才算开（与 CLI/Core.swift、App 的语义一致）。
   AUTO_DISABLE=1
   [[ -f "$CONFIG" ]] || return 0
-  local line k v old_boot=1 old_wake=1
+  local line k v old_boot=1 old_wake=1 have_d=0
   while IFS= read -r line; do
     k="${line%%=*}"; v="${line#*=}"
-    [[ "$k" == "AUTO_DISABLE" ]] && AUTO_DISABLE="$v"
-    [[ "$k" == "AUTO_BOOT" ]] && old_boot="$v"
-    [[ "$k" == "AUTO_WAKE" ]] && old_wake="$v"
+    case "$k" in
+      AUTO_DISABLE) AUTO_DISABLE="$v"; have_d=1 ;;
+      AUTO_BOOT)    old_boot="$v" ;;
+      AUTO_WAKE)    old_wake="$v" ;;
+    esac
   done < "$CONFIG"
-  # 兼容旧格式：只有 AUTO_DISABLE 缺失、且旧的 boot/wake 两个都为 0 时，才视为关闭
-  if ! /usr/bin/grep -q '^AUTO_DISABLE=' "$CONFIG" 2>/dev/null; then
-    [[ "$old_boot" == "0" && "$old_wake" == "0" ]] && AUTO_DISABLE=0 || AUTO_DISABLE=1
+  if (( have_d )); then
+    [[ "$AUTO_DISABLE" == "1" ]] || AUTO_DISABLE=0
+  else
+    [[ "$old_boot" == "1" && "$old_wake" == "1" ]] && AUTO_DISABLE=1 || AUTO_DISABLE=0
   fi
 }
 
 write_config(){
   /usr/bin/printf 'AUTO_DISABLE=%s\n' "$AUTO_DISABLE" > "$CONFIG"
-  /usr/sbin/chown "$USER_UID" "$CONFIG" 2>/dev/null || true
+  /bin/chmod 0644 "$CONFIG" 2>/dev/null || true
 }
 
-# 通告 KEXT 状态给菜单栏 App：原地覆盖写（不能 mv 替换，否则 inode 变了监听失效）
-# App 用 DispatchSource 监听这个文件的写事件，收到后才刷新图标 —— 零轮询
+# 旧版把 config 放在用户目录；升级后首次启动时迁移到 root 目录。
+# 只接受「属主为安装用户、非符号链接、体积很小」的普通文件，内容只解析布尔值再重写。
+migrate_legacy_config(){
+  [[ -f "$CONFIG" ]] && return 0
+  [[ -f "$LEGACY_CONFIG" && ! -L "$LEGACY_CONFIG" ]] || return 0
+  local owner size
+  owner="$(/usr/bin/stat -f '%u' "$LEGACY_CONFIG" 2>/dev/null || true)"
+  size="$(/usr/bin/stat -f '%z' "$LEGACY_CONFIG" 2>/dev/null || true)"
+  [[ "$owner" == "$USER_UID" ]] || return 0
+  [[ "$size" == <-> ]] && (( size <= 256 )) || return 0
+  local line k v val=1 have_d=0 old_boot=1 old_wake=1
+  while IFS= read -r line; do
+    k="${line%%=*}"; v="${line#*=}"
+    case "$k" in
+      AUTO_DISABLE) val="$v"; have_d=1 ;;
+      AUTO_BOOT)    old_boot="$v" ;;
+      AUTO_WAKE)    old_wake="$v" ;;
+    esac
+  done < "$LEGACY_CONFIG"
+  if (( have_d )); then
+    [[ "$val" == "1" ]] && AUTO_DISABLE=1 || AUTO_DISABLE=0
+  else
+    [[ "$old_boot" == "1" && "$old_wake" == "1" ]] && AUTO_DISABLE=1 || AUTO_DISABLE=0
+  fi
+  write_config
+  log "migrated legacy config -> $CONFIG (AUTO_DISABLE=$AUTO_DISABLE)"
+}
+
+# 通告 KEXT 状态给菜单栏 App：原地覆盖写（保留 inode，App 的 DispatchSource 监听才持续有效）
 write_state(){
   local val="off"
   loaded && val="on"
   /usr/bin/printf 'kext=%s\n' "$val" > "$STATE_FILE"
-  /usr/sbin/chown "$USER_UID" "$STATE_FILE" 2>/dev/null || true
+  /bin/chmod 0644 "$STATE_FILE" 2>/dev/null || true
 }
 
 wake_marker(){
-  local marker
+  local marker sec
   marker="$(/usr/sbin/sysctl -n kern.waketime 2>/dev/null || true)"
   if [[ -n "$marker" ]]; then
-    /bin/echo "sysctl:$marker"
-    return 0
+    if [[ "$marker" == <-> ]]; then
+      /bin/echo "sysctl:$marker"
+      return 0
+    fi
+    if [[ "$marker" == *"sec ="* ]]; then
+      sec="${marker#*sec = }"
+      sec="${sec%%[!0-9]*}"
+      if [[ "$sec" == <-> ]]; then
+        /bin/echo "sysctl:$sec"
+        return 0
+      fi
+    fi
   fi
+  # 兜底：从 pmset 日志取最后一次 Wake/DarkWake 指纹（仅在拿不到 kern.waketime 时启用）
   marker="$(/usr/bin/pmset -g log 2>/dev/null | /usr/bin/grep -E ' Wake | DarkWake ' | /usr/bin/tail -n 1 | /usr/bin/cksum | /usr/bin/awk '{print $1 ":" $2}' || true)"
   /bin/echo "pmset:$marker"
 }
@@ -80,11 +137,12 @@ unload_kext(){
 }
 
 # 卸载并重载 KEXT：这是禁用睿频的实际动作
+# 重试总耗时应控制在 20s 内（CLI/App 回执超时 45s），避免把失败误报成「守护进程未响应」
 reload_kext(){
   local reason="$1" attempt=1
   log "re-disable: $reason"
   unload_kext || err "unload failed, continuing"
-  while (( attempt <= 10 )); do
+  while (( attempt <= MAX_LOAD_ATTEMPTS )); do
     if load_kext; then
       log "KEXT loaded (attempt $attempt)"
       write_state
@@ -92,34 +150,69 @@ reload_kext(){
     fi
     err "load attempt $attempt failed"
     attempt=$((attempt + 1))
-    /bin/sleep 2
+    (( attempt <= MAX_LOAD_ATTEMPTS )) && /bin/sleep 1
   done
-  err "FAILED after 10 attempts"
+  err "FAILED after $MAX_LOAD_ATTEMPTS attempts"
   return 1
 }
 
+# 回执写到 root-only 目录；文件名只允许校验过的纯数字 id
 respond(){
-  local id="$1" ok="$2" msg="$3" tmp="$RESULT_FILE.tmp.$1"
-  /usr/bin/printf 'id=%s\nok=%s\nmessage=%s\n' "$id" "$ok" "$msg" > "$tmp"
-  /bin/mv -f "$tmp" "$RESULT_FILE"
-  /usr/sbin/chown "$USER_UID" "$RESULT_FILE" 2>/dev/null || true
+  local id="$1" ok="$2" msg="$3" tmp out
+  case "$id" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  tmp="$ROOT_IPC/result.tmp.$id"
+  out="$ROOT_IPC/result-$id"
+  /usr/bin/printf 'id=%s\nok=%s\nmessage=%s\n' "$id" "$ok" "$msg" > "$tmp" || return 0
+  /bin/chmod 0644 "$tmp" 2>/dev/null || true
+  /bin/mv -f "$tmp" "$out"
+}
+
+purge_old_results(){
+  local rf
+  for rf in "$ROOT_IPC"/result-*(N) "$ROOT_IPC"/result.tmp.*(N); do
+    [[ -n "$(/usr/bin/find "$rf" -mmin +10 2>/dev/null || true)" ]] && /bin/rm -f "$rf" 2>/dev/null || true
+  done
 }
 
 LAST_CMD_ID=""
-handle_command(){
-  [[ -f "$COMMAND_FILE" ]] || return 0
-  local raw id cmd arg ok=true msg="" val
-  raw="$(/bin/cat "$COMMAND_FILE" 2>/dev/null || true)"
-  /bin/rm -f "$COMMAND_FILE"
+
+process_cmd_file(){
+  local f="$1" base raw owner id cmd arg ok msg val
+  # 拒绝符号链接与非普通文件（防止 root 跟随链接读系统文件、或把内容经由回执外泄）
+  if [[ ! -f "$f" || -L "$f" ]]; then
+    /bin/rm -f "$f" 2>/dev/null || true
+    return 0
+  fi
+  owner="$(/usr/bin/stat -f '%u' "$f" 2>/dev/null || true)"
+  if [[ "$owner" != "$USER_UID" ]]; then
+    /bin/rm -f "$f" 2>/dev/null || true
+    return 0
+  fi
+  raw="$(/bin/cat "$f" 2>/dev/null || true)"
+  /bin/rm -f "$f" 2>/dev/null || true
   [[ -z "$raw" ]] && return 0
+  (( ${#raw} <= 512 )) || return 0
+
   id="$(/bin/echo "$raw" | /usr/bin/grep '^id=' | /usr/bin/cut -d= -f2)"
   cmd="$(/bin/echo "$raw" | /usr/bin/grep '^cmd=' | /usr/bin/cut -d= -f2-)"
-  [[ -z "$id" || "$id" == "$LAST_CMD_ID" ]] && return 0
+  # id 必须为纯数字，且与文件名 cmd-<id> 一致（防路径穿越 / 文件名伪造）
+  case "$id" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  base="${f##*/}"
+  [[ "$base" == "cmd-$id" ]] || return 0
+  [[ "$id" == "$LAST_CMD_ID" ]] && return 0
   LAST_CMD_ID="$id"
+
   arg="${cmd#* }"
   cmd="${cmd%% *}"
+  (( ${#cmd} <= 32 )) || return 0
   log "command #$id: $cmd $arg"
   read_config
+  ok=true
+  msg=""
   case "$cmd" in
     status)
       val="off"; loaded && val="on"
@@ -132,22 +225,40 @@ handle_command(){
       if unload_kext; then write_state; msg="睿频已恢复"; else ok=false; msg="恢复失败"; fi
       ;;
     set-auto|set-autoboot|set-autowake)
-      # set-autoboot/set-autowake 为旧命令别名，兼容旧版 App
-      [[ "$arg" == "on" ]] && val=1 || val=0
-      AUTO_DISABLE="$val"; write_config
-      # 触发 state 写事件，让菜单栏 App 重新读取 config 同步开关显示
-      # （App 监听 ipc/state；只改 config 它收不到通知）
-      write_state
-      msg="自动禁用=$([[ "$AUTO_DISABLE" == 1 ]] && echo 开 || echo 关)"
+      # set-autoboot/set-autowake 为旧命令别名，兼容旧客户端；统一控制同一个开关
+      case "$arg" in
+        on)  val=1 ;;
+        off) val=0 ;;
+        *)   val="" ;;
+      esac
+      if [[ -n "$val" ]]; then
+        AUTO_DISABLE="$val"
+        write_config
+        # 触发 state 写事件，让菜单栏 App 刷新并重新读取 config 同步开关显示
+        write_state
+        msg="自动禁用=$([[ "$AUTO_DISABLE" == 1 ]] && echo 开 || echo 关)"
+      else
+        ok=false
+        msg="参数错误: $arg（应为 on|off）"
+      fi
       ;;
     *) ok=false; msg="未知命令: $cmd" ;;
   esac
   respond "$id" "$ok" "$msg"
 }
 
+handle_commands(){
+  local f
+  for f in "$USER_IPC"/cmd-*(N); do
+    [[ -e "$f" || -L "$f" ]] || continue
+    process_cmd_file "$f"
+  done
+}
+
+ensure_dirs
+migrate_legacy_config
 read_config
 log "daemon started"
-/bin/mkdir -p "$IPC_DIR"
 # 启动即写一次 state，避免刚安装/刚开机、120s 重载还没发生时 state 为空，
 # 导致菜单栏 App 与 CLI status 显示"未知"。
 write_state
@@ -169,9 +280,10 @@ PENDING_WAKE=0
 WAKE_FIRE=0
 
 while true; do
-  handle_command
+  handle_commands
   /bin/sleep "$CMD_INTERVAL"
   TICK=$((TICK + 1))
+  (( TICK % 60 == 0 )) && purge_old_results
 
   if (( TICK == BOOT_TICKS )); then
     reload_kext "boot" || true

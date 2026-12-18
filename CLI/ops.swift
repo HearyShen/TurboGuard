@@ -4,7 +4,7 @@ import Foundation
 // daemon 模板与 plist 由 build.sh 生成到 Embedded.swift，编译进二进制，运行时不依赖源码目录。
 
 func ensureRoot() {
-    // 先非交互检测：凭证已缓存则直接通过（升级后新进程也走这条路，不重复问密码）
+    // 先非交互检测：凭证已缓存则直接通过
     let cached = run("/usr/bin/sudo", ["-n", "true"], capture: true)
     if cached.code == 0 { return }
 
@@ -15,6 +15,12 @@ func ensureRoot() {
     let verify = sudoRun(["-v"], capture: true)
     if verify.code != 0 { die("密码错误或权限不足") }
     say("已获取管理员权限")
+}
+
+// 关键提权步骤：失败立即中止并指出具体命令
+func sudoCheck(_ args: [String]) {
+    let r = sudoRun(args)
+    if r.code != 0 { die("管理员命令失败: \(args.joined(separator: " "))") }
 }
 
 func download(_ url: String, to path: String) {
@@ -32,45 +38,69 @@ func installDaemon() {
     do {
         try daemonInjected.write(toFile: tmp, atomically: true, encoding: .utf8)
     } catch { die("写入临时 daemon 失败: \(error)") }
-    _ = sudoRun(["/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "0755", tmp, daemonPath])
-    try? FileManager.default.removeItem(atPath: tmp)
+    defer { try? FileManager.default.removeItem(atPath: tmp) }
+    sudoCheck(["/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "0755", tmp, daemonPath])
 
     let tmpPlist = NSTemporaryDirectory() + "tg-plist-\(UUID().uuidString)"
     do { try Embedded.plist.write(toFile: tmpPlist, atomically: true, encoding: .utf8) }
     catch { die("写入临时 plist 失败: \(error)") }
-    _ = sudoRun(["/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "0644", tmpPlist, plistPath])
-    try? FileManager.default.removeItem(atPath: tmpPlist)
+    defer { try? FileManager.default.removeItem(atPath: tmpPlist) }
+    sudoCheck(["/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "0644", tmpPlist, plistPath])
+}
+
+// root 拥有的运行目录：state / result-<id> / config。用户只读，root daemon 只写这里。
+func prepareRootSupport() {
+    step("准备运行目录（root 所有）与配置")
+    sudoCheck(["/bin/mkdir", "-p", rootIPC])
+    sudoCheck(["/usr/sbin/chown", "root:wheel", rootSupport, rootIPC])
+    sudoCheck(["/bin/chmod", "0755", rootSupport, rootIPC])
+    if !FileManager.default.fileExists(atPath: configFile) {
+        // 旧版 config 在用户目录：安装时迁移一次，保持用户的自动禁用开关不变
+        var val = true
+        if let legacy = try? String(contentsOfFile: legacyConfigFile, encoding: .utf8),
+           let auto = TurboCore.autoDisable(fromConfig: legacy) {
+            val = auto
+        }
+        let tmp = NSTemporaryDirectory() + "tg-config-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        do { try "AUTO_DISABLE=\(val ? 1 : 0)\n".write(toFile: tmp, atomically: true, encoding: .utf8) }
+        catch { die("写入临时配置失败: \(error)") }
+        sudoCheck(["/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "0644", tmp, configFile])
+        say("  配置: \(configFile)（AUTO_DISABLE=\(val ? 1 : 0)）")
+    }
 }
 
 func prepareSupport() {
-    step("准备配置与日志")
-    try? FileManager.default.createDirectory(atPath: ipcDir, withIntermediateDirectories: true)
-    if !FileManager.default.fileExists(atPath: configFile) {
-        try? "AUTO_DISABLE=1\n".write(toFile: configFile, atomically: true, encoding: .utf8)
-    }
-    _ = sudoRun(["/usr/bin/touch", logFile, "/var/log/turboguard-error.log"])
-    _ = sudoRun(["/usr/sbin/chown", "root:wheel", logFile, "/var/log/turboguard-error.log"])
-    _ = sudoRun(["/bin/chmod", "0644", logFile, "/var/log/turboguard-error.log"])
+    step("准备命令投递目录与日志")
+    // 用户目录只用于放 cmd-<id> 命令文件，不放任何 daemon 产出
+    try? FileManager.default.createDirectory(atPath: userIPC, withIntermediateDirectories: true)
+    sudoCheck(["/usr/bin/touch", logFile, "/var/log/turboguard-error.log"])
+    sudoCheck(["/usr/sbin/chown", "root:wheel", logFile, "/var/log/turboguard-error.log"])
+    sudoCheck(["/bin/chmod", "0644", logFile, "/var/log/turboguard-error.log"])
 }
 
 func takeOverOldSolution() {
-    step("接管旧的 tbs-boot-wake-update 方案")
+    step("接管旧的 tbs-boot-wake-update 方案并停止旧 daemon")
     _ = sudoRun(["/bin/launchctl", "bootout", "system/\(label)"])
     _ = sudoRun(["/bin/launchctl", "bootout", "system/com.local.disable-turbo-boost"])
     let oldPlist = "/Library/LaunchDaemons/com.local.disable-turbo-boost.plist"
     if FileManager.default.fileExists(atPath: oldPlist) {
-        _ = sudoRun(["/bin/mv", oldPlist, oldPlist + ".disabled"])
+        sudoCheck(["/bin/mv", oldPlist, oldPlist + ".disabled"])
         say("  旧 plist 已改名 .disabled（未删除）")
     }
     let oldDaemon = "/usr/local/sbin/disable-turbo-boost-boot"
     if FileManager.default.fileExists(atPath: oldDaemon) {
-        _ = sudoRun(["/bin/mv", oldDaemon, oldDaemon + ".disabled"])
+        sudoCheck(["/bin/mv", oldDaemon, oldDaemon + ".disabled"])
         say("  旧 daemon 脚本已改名 .disabled")
     }
 }
 
 func installApp(from tarPath: String? = nil) {
     step("安装菜单栏 App 到 /Applications")
+    // 运行中的 App 先退出，避免覆盖运行中 bundle 出现半替换
+    _ = run("/usr/bin/pkill", ["-f", "TurboGuard.app/Contents/MacOS/TurboGuard"])
+    Thread.sleep(forTimeInterval: 0.3)
+
     let tmpDir = NSTemporaryDirectory() + "tg-app-\(UUID().uuidString)"
     try? FileManager.default.createDirectory(atPath: tmpDir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(atPath: tmpDir) }
@@ -97,34 +127,40 @@ func installCLI() {
     step("安装 CLI 到 /usr/local/bin")
     let selfPath = CommandLine.arguments[0]
     if selfPath == cliPath { say("  已在 \(cliPath)"); return }
-    _ = sudoRun(["/usr/bin/install", "-m", "0755", selfPath, cliPath])
+    sudoCheck(["/usr/bin/install", "-m", "0755", selfPath, cliPath])
     say("  已安装: \(cliPath)")
 }
 
 func loadDaemon() {
     step("加载 LaunchDaemon")
     _ = sudoRun(["/bin/launchctl", "bootstrap", "system", plistPath])
-    Thread.sleep(forTimeInterval: 1)
-    let check = sudoRun(["/bin/launchctl", "print", "system/\(label)"], capture: true)
-    if check.code != 0 { die("LaunchDaemon 加载失败") }
+    // bootout 后立即 bootstrap 偶尔需要一点时间落定，重试几次再判定失败
+    for _ in 0..<6 {
+        Thread.sleep(forTimeInterval: 0.5)
+        let check = sudoRun(["/bin/launchctl", "print", "system/\(label)"], capture: true)
+        if check.code == 0 { return }
+    }
+    die("LaunchDaemon 加载失败")
 }
 
 func opInstall() {
     step("请求管理员权限")
     ensureRoot()
     installDaemon()
+    prepareRootSupport()
     prepareSupport()
     takeOverOldSolution()
     installApp()
     installCLI()
     loadDaemon()
     say("""
-\n安装完成 ✓
-  - CLI:      \(cliPath)（turboguard status/disable/enable/auto-disable）
-  - 菜单栏:   \(appPath)（从 Launchpad 打开）
-  - 日志:     \(logFile)
-下一步：从 Launchpad 打开 TurboGuard，并关闭 Turbo Boost Switcher 的 "Open at Login"。
-""")
+    \n安装完成 ✓
+      - CLI:      \(cliPath)（turboguard status/disable/enable/auto-disable）
+      - 菜单栏:   \(appPath)（从 Launchpad 打开）
+      - 配置:     \(configFile)
+      - 日志:     \(logFile)
+    下一步：从 Launchpad 打开 TurboGuard，并关闭 Turbo Boost Switcher 的 "Open at Login"。
+    """)
 }
 
 func opUpgrade() {
@@ -138,6 +174,11 @@ func opUpgrade() {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !latest.isEmpty && latest == version {
             say("已是最新版本 \(version)，无需升级")
+            return
+        }
+        if !TurboCore.isRemoteNewer(latest, than: version) {
+            // 远端不高于本地（含拿不到有效版本号）：不降级、不重装
+            say("本地版本 \(version) 不低于远端 \(latest)，跳过升级")
             return
         }
         say("发现新版本 \(latest)，开始升级")
@@ -158,8 +199,8 @@ func opUpgrade() {
     guard isMachO else { die("下载到的 CLI 不是可执行文件，升级中止") }
     _ = run("/bin/chmod", ["+x", newCLI])
     step("替换 CLI 并重新执行 install")
-    _ = sudoRun(["/usr/bin/install", "-m", "0755", newCLI, cliPath])
-    // 用新二进制重装 daemon 与 App。新进程靠已缓存的 sudo 凭证，不会重复问密码。
+    sudoCheck(["/usr/bin/install", "-m", "0755", newCLI, cliPath])
+    // 用新二进制重装 daemon 与 App；若失败，重新运行 install 即可恢复一致状态
     let r = run(cliPath, ["install"], capture: false)
     if r.code != 0 { die("升级后重装失败，可运行 turboguard install 重试") }
 }
@@ -169,19 +210,20 @@ func opUninstall() {
     ensureRoot()
     step("停止并删除 daemon 与 plist")
     _ = sudoRun(["/bin/launchctl", "bootout", "system/\(label)"])
-    _ = sudoRun(["/bin/rm", "-f", plistPath, daemonPath])
+    sudoCheck(["/bin/rm", "-f", plistPath, daemonPath])
     step("关闭并删除菜单栏 App")
     _ = run("/usr/bin/pkill", ["-f", "TurboGuard.app/Contents/MacOS/TurboGuard"])
     _ = run("/bin/rm", ["-rf", appPath])
     step("删除配置与运行时文件")
-    try? FileManager.default.removeItem(atPath: appSupport)
+    try? FileManager.default.removeItem(atPath: userSupport)
+    sudoCheck(["/bin/rm", "-rf", rootSupport])
     _ = sudoRun(["/bin/rm", "-f", logFile, "/var/log/turboguard-error.log"])
     step("删除 CLI 自身")
     _ = sudoRun(["/bin/rm", "-f", cliPath])
     say("""
-\n已彻底卸载 TurboGuard（含 CLI 自身）。
-  - KEXT 与 Turbo Boost Switcher.app 未删除
-  - 如需立即恢复睿频: sudo kmutil unload -b \(kextID)
-  - 以后重装: 重新跑一次 bootstrap 一句话命令
-""")
+    \n已彻底卸载 TurboGuard（含 CLI 自身）。
+      - KEXT 与 Turbo Boost Switcher.app 未删除
+      - 如需立即恢复睿频: sudo kmutil unload -b \(kextID)
+      - 以后重装: 重新跑一次 bootstrap 一句话命令
+    """)
 }

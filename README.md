@@ -32,7 +32,7 @@ Intel 睿频用功耗和发热换取有限的性能提升。在 MacBook 的轻�
 - **CLI 同款能力**：`turboguard status / disable / enable / auto-disable / logs`
 - **轻量**：App 空闲零 CPU；daemon 常驻约 0.15% 单核；CLI 是短命进程，无常驻开销
 - **一句话安装**：不需要 git、不需要 Xcode，本机不留源码目录
-- **权限隔离**：App 与 CLI 全程不提权，只有 root daemon 碰内核
+- **权限隔离**：App 与 CLI 全程不提权，只有 root daemon 碰内核；daemon 只读用户投递的命令、只写 root 独有的运行目录，不跟随符号链接
 
 ## 工作原理
 
@@ -50,15 +50,23 @@ Intel 睿频用功耗和发热换取有限的性能提升。在 MacBook 的轻�
 | 控制层 | `turboguard` CLI | 短命进程，每条命令跑完即退出 |
 | 执行层 | root daemon | LaunchDaemon 常驻，开机自启 |
 
-三者通过 `~/Library/Application Support/TurboGuard/ipc/` 下的三个文件通信：
+三者通过文件通信，目录按属主划分成安全边界：
+
+| 路径 | 属主 | 用途 |
+|---|---|---|
+| `~/Library/Application Support/TurboGuard/ipc/cmd-<id>` | 用户 | App / CLI 写入的命令；root daemon 只读、校验后即删 |
+| `/Library/Application Support/TurboGuard/config` | root | 自动禁用开关（`AUTO_DISABLE=1\|0`，兼容旧格式） |
+| `/Library/Application Support/TurboGuard/ipc/state` | root | KEXT 权威状态，用户只读，原地覆盖写 |
+| `/Library/Application Support/TurboGuard/ipc/result-<id>` | root | 按命令编号隔离的回执，用户只读，过期自动清理 |
 
 ```
-App / CLI  ──写──>  command  ──>  daemon 每 5s 取信、执行、写回 result  ──>  App / CLI 读 result
-                                        │
-                                        └── KEXT 状态变化后写 state ──>  App 监听写事件、刷新图标
+App / CLI ──写 cmd-<id>──> daemon 每 5s 扫信箱、执行、写 result-<id> ──> App / CLI 按 id 读回执
+                                    │
+                                    └── KEXT 状态变化后原地写 state ──> App 监听写事件、刷新图标
 ```
 
-- **命令通道**是带编号的文件信箱：写信、取信、按编号回信，不会串号。
+- **命令通道**：每条命令一个独立文件 `cmd-<id>`（`id` 为毫秒时间戳 + pid 尾数）。daemon 只接受属主为安装用户、非符号链接的普通文件，且文件名必须与内容里的纯数字 `id` 一致；处理完立即删除。回执按 id 隔离，不串号、不会读到陈旧结果。
+- **root 不向用户可写目录写任何文件**：`state` / `result-<id>` / `config` 全部落在 root 拥有、`0755` 的运行目录里，用户只读；旧版留在用户目录的 `config` 会在升级后首次安装 / 启动时自动迁移。
 - **状态以 daemon 为准**：它每次操作 KEXT 后都用 `kmutil` 校验，再把结果写进 `state`。App 和 CLI 读它就行，不重复查内核。
 - **事件驱动**：App 用 `DispatchSource` 监听 `state` 的写事件，空闲时零调用、不轮询。（早期版本每 2 秒跑一次 `kmutil`，实测约占 40% 单核，已废弃。）
 
@@ -180,8 +188,9 @@ GitHub Release 资产：
 | `/Applications/TurboGuard.app` | 菜单栏 App（显示层） |
 | `/usr/local/sbin/turboguard-daemon` | root daemon |
 | `/Library/LaunchDaemons/com.local.turboguard.plist` | 开机自启配置 |
-| `~/Library/Application Support/TurboGuard/config` | 自动禁用开关（`AUTO_DISABLE=1\|0`，兼容旧格式） |
-| `~/Library/Application Support/TurboGuard/ipc/` | command / result / state 三个文件 |
+| `/Library/Application Support/TurboGuard/config` | 自动禁用开关（`AUTO_DISABLE=1\|0`，兼容旧格式） |
+| `/Library/Application Support/TurboGuard/ipc/` | `state` 与 `result-<id>`（root 所有，用户只读） |
+| `~/Library/Application Support/TurboGuard/ipc/` | 用户投递的 `cmd-<id>`（daemon 取走即删） |
 | `/var/log/turboguard.log` | 运行日志 |
 | `/var/log/turboguard-error.log` | 错误日志 |
 
@@ -195,7 +204,9 @@ GitHub Release 资产：
 ./scripts/test.sh           # 本地测试（语法、绝对路径、mock daemon 命令通道、CLI 纯逻辑）
 ```
 
-CI（GitHub Actions）在每次 push 与 PR 时自动跑：编译 App 与 CLI、脚本语法检查、路径检查、单元测试与 mock 集成测试。
+`CLI/Core.swift` 是 CLI、App 与单元测试共用的纯逻辑（KV 解析、配置语义、版本比较），`build.sh` 会同时编进 App 与 CLI。
+
+CI（GitHub Actions）在每次 push 与 PR 时自动跑：编译 App 与 CLI、脚本语法检查、路径检查、单元测试与 mock 集成测试（含旧配置迁移、非法 id / 符号链接防护回归）。
 
 分支策略见 [CONTRIBUTING.md](CONTRIBUTING.md)：`main` 为受保护分支，只接受 PR；feature 分支提 PR 到 main，需通过 CI 并经审批人 Review 后才能合并。
 
@@ -213,7 +224,7 @@ CI（GitHub Actions）在每次 push 与 PR 时自动跑：编译 App 与 CLI、
 <details>
 <summary>开机后前两分钟为什么是「睿频开启」？</summary>
 
-故意的。daemon 开机后等 120 秒让电源管理初始化稳定，再重载 KEXT 禁用睿频。这两分钟图标如实显示「开启」，到时自动切换。想缩短可改 `Daemon/turboguard-daemon.sh` 的 `BOOT_DELAY`。
+故意的。daemon 开机后等 120 秒让电源管理初始化稳定，再重载 KEXT 禁用睿频。这两分钟图标如实显示「开启」，到时自动切换。想缩短可改 `BOOT_DELAY`：已安装机器直接改 `/usr/local/sbin/turboguard-daemon` 后 `sudo launchctl kickstart -k system/com.local.turboguard`（下次 `upgrade` 会覆盖手改）；从源码改 `Daemon/turboguard-daemon.sh` 则需重新编译安装。
 
 </details>
 

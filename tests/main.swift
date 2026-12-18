@@ -104,5 +104,31 @@ check("makeCommand 带参数命令") {
     TurboCore.makeCommand(id: 3, cmd: "set-auto off") == "id=3\ncmd=set-auto off\n"
 }
 
+// isRemoteNewer —— 版本比较（upgrade 不降级）
+check("isRemoteNewer 1.2.0 > 1.1.8") {
+    TurboCore.isRemoteNewer("1.2.0", than: "1.1.8")
+}
+check("isRemoteNewer 相等不升级") {
+    !TurboCore.isRemoteNewer("1.1.8", than: "1.1.8")
+}
+check("isRemoteNewer 数字逐段比较 1.10.0 > 1.9.9") {
+    TurboCore.isRemoteNewer("1.10.0", than: "1.9.9")
+}
+check("isRemoteNewer 1.1.8 > 1.1.7") {
+    TurboCore.isRemoteNewer("1.1.8", than: "1.1.7")
+}
+check("isRemoteNewer 远端更旧不升级") {
+    !TurboCore.isRemoteNewer("1.1.7", than: "1.1.8")
+}
+check("isRemoteNewer 容忍 v 前缀") {
+    TurboCore.isRemoteNewer("v1.2.0", than: "1.1.8")
+}
+check("isRemoteNewer 空远端视为不升级") {
+    !TurboCore.isRemoteNewer("", than: "1.1.8")
+}
+check("isRemoteNewer 短版本号补零比较") {
+    TurboCore.isRemoteNewer("1.2", than: "1.1.8") && !TurboCore.isRemoteNewer("1.1", than: "1.1.8")
+}
+
 print("\n结果: \(passed) 通过, \(failed) 失败")
 if failed > 0 { exit(1) }

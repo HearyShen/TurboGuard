@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 本地/CI 一键测试：语法 → 路径 → 内嵌资源 → 单测 → mock daemon 集成测试
+# 本地/CI 一键测试：语法 → 路径 → 内嵌资源 → 单测 → mock daemon 集成与安全回归测试
 set -euo pipefail
 
 ROOT="${0:A:h:h}"
@@ -50,9 +50,8 @@ swiftc CLI/Core.swift tests/main.swift -o "$TMP/core-tests" || fail "单测编�
 "$TMP/core-tests" || fail "单测未通过"
 pass "单测全部通过"
 
-section "5/5 mock daemon 命令通道集成测试"
-# 用 mock kmutil + 缩短延时的 daemon，验证命令信箱往返与 config 持久化
-mkdir -p "$TMP/bin" "$TMP/home"
+section "5/5 mock daemon 命令通道、旧配置迁移与安全回归测试"
+mkdir -p "$TMP/bin" "$TMP/home/Library/Application Support/TurboGuard/ipc" "$TMP/root"
 cat > "$TMP/bin/kmutil" <<MOCK
 #!/bin/zsh
 S="$TMP/tg-test-kext.state"
@@ -64,10 +63,21 @@ esac
 MOCK
 chmod +x "$TMP/bin/kmutil"
 echo loaded > "$TMP/tg-test-kext.state"
-# 生成测试 daemon：替换用户路径、注入 mock kmutil、关掉开机重载、日志改到临时目录
+
+USER_SUPPORT="$TMP/home/Library/Application Support/TurboGuard"
+USER_IPC="$USER_SUPPORT/ipc"
+ROOT_SUPPORT="$TMP/root/Library/Application Support/TurboGuard"
+ROOT_IPC="$ROOT_SUPPORT/ipc"
+
+# 旧版遗留：config 在用户目录，旧格式混合态 AUTO_BOOT=1 / AUTO_WAKE=0（按统一语义应为「关」）
+printf 'AUTO_BOOT=1\nAUTO_WAKE=0\n' > "$USER_SUPPORT/config"
+
+# 生成测试 daemon：替换用户/root 路径、注入 mock kmutil、关闭开机重载、缩短命令轮询、日志落到临时目录
 sed -e "s|__USER_HOME__|$TMP/home|g" \
     -e "s|__USER_UID__|$(id -u)|g" \
+    -e "s|ROOT_SUPPORT=\"/Library/Application Support/TurboGuard\"|ROOT_SUPPORT=\"$ROOT_SUPPORT\"|" \
     -e "s|BOOT_DELAY=120|BOOT_DELAY=99999|" \
+    -e "s|CMD_INTERVAL=5|CMD_INTERVAL=1|" \
     -e "s|/usr/bin/kmutil|$TMP/bin/kmutil|g" \
     -e "s|LOG=\"/var/log/turboguard.log\"|LOG=\"$TMP/run.log\"|" \
     -e "s|ERRLOG=\"/var/log/turboguard-error.log\"|ERRLOG=\"$TMP/err.log\"|" \
@@ -75,30 +85,80 @@ sed -e "s|__USER_HOME__|$TMP/home|g" \
 chmod +x "$TMP/daemon.sh"
 "$TMP/daemon.sh" &
 DAEMON_PID=$!
-trap 'kill $DAEMON_PID 2>/dev/null; /bin/rm -rf "$TMP"' EXIT
+trap 'kill $DAEMON_PID 2>/dev/null || true; /bin/rm -rf "$TMP"' EXIT
 sleep 1
-IPC="$TMP/home/Library/Application Support/TurboGuard/ipc"
-send(){
-  local id="$1" cmd="$2" i=0 rid
-  printf 'id=%s\ncmd=%s\n' "$id" "$cmd" > "$IPC/command"
-  while (( i < 60 )); do
-    [[ -f "$IPC/result" ]] && rid=$(grep '^id=' "$IPC/result" | cut -d= -f2)
-    [[ "$rid" == "$id" ]] && return 0
+# 等待 daemon 完成启动初始化（迁移 config + 写首个 state），最多 5 秒
+for _ in {1..50}; do
+  [[ -f "$ROOT_IPC/state" ]] && break
+  sleep 0.1
+done
+
+COUNTER=1000
+SEND_OUT=""
+send(){   # send <cmd>：写 cmd-<id>，等 result-<id>，回执内容存入 SEND_OUT
+  local id cmd="$1" f i=0
+  (( COUNTER++ )); id=$COUNTER
+  f="$USER_IPC/cmd-$id"
+  printf 'id=%s\ncmd=%s\n' "$id" "$cmd" > "$f"
+  while (( i < 80 )); do
+    if [[ -f "$ROOT_IPC/result-$id" ]]; then
+      SEND_OUT="$(cat "$ROOT_IPC/result-$id")"
+      return 0
+    fi
     sleep 0.1; i=$((i+1))
   done
   return 1
 }
-send 1 "status"              || fail "status 命令超时"
-send 2 "enable"              || fail "enable 命令超时"
+send_expect(){  # send_expect <cmd> <grep 模式>
+  local cmd="$1" pat="$2"
+  send "$cmd" || fail "命令超时: $cmd"
+  print -r -- "$SEND_OUT" | grep -q -- "$pat" || { echo "$SEND_OUT"; fail "回执不符: $cmd 期望含 $pat"; }
+}
+
+# 1) 旧 config 迁移、旧格式 AND 语义、初始 state 写到 root 目录（不写用户目录）
+[[ "$(cat "$ROOT_SUPPORT/config")" == "AUTO_DISABLE=0" ]] || fail "旧 config 未迁移或旧格式语义错误"
+[[ "$(cat "$ROOT_IPC/state")" == "kext=on" ]] || fail "daemon 启动未写 root state"
+if [[ -e "$USER_IPC/state" || -e "$USER_IPC/result" ]]; then fail "daemon 不应向用户目录写状态/回执文件"; fi
+
+# 2) 基本命令往返
+send_expect "status" "kext=on auto=0"
+send_expect "enable" "睿频已恢复"
 [[ "$(cat "$TMP/tg-test-kext.state")" == "unloaded" ]] || fail "enable 未卸载 KEXT"
-[[ "$(cat "$IPC/state")" == "kext=off" ]] || fail "enable 未写 state=off"
-send 3 "disable"             || fail "disable 命令超时"
+[[ "$(cat "$ROOT_IPC/state")" == "kext=off" ]] || fail "enable 未写 state=off"
+send_expect "disable" "睿频已禁用"
 [[ "$(cat "$TMP/tg-test-kext.state")" == "loaded" ]] || fail "disable 未加载 KEXT"
-[[ "$(cat "$IPC/state")" == "kext=on" ]] || fail "disable 未写 state=on"
-send 4 "set-auto off"        || fail "set-auto 命令超时"
-[[ "$(cat "$TMP/home/Library/Application Support/TurboGuard/config")" == "AUTO_DISABLE=0" ]] || fail "set-auto 未持久化 config"
+[[ "$(cat "$ROOT_IPC/state")" == "kext=on" ]] || fail "disable 未写 state=on"
+
+# 3) 自动禁用开关、持久化与非法参数
+send_expect "set-auto on" "自动禁用=开"
+[[ "$(cat "$ROOT_SUPPORT/config")" == "AUTO_DISABLE=1" ]] || fail "set-auto on 未持久化"
+send_expect "set-auto off" "自动禁用=关"
+[[ "$(cat "$ROOT_SUPPORT/config")" == "AUTO_DISABLE=0" ]] || fail "set-auto off 未持久化"
+send_expect "set-auto bogus" "ok=false"
+
+# 4) 安全回归：非法 id（路径穿越）被拒绝，不产生回执、不落任何文件
+printf 'id=7/../../escape\ncmd=status\n' > "$USER_IPC/cmd-7"
+sleep 2
+if [[ -e "$ROOT_IPC/result-7" ]]; then fail "非法 id 不应产生回执"; fi
+if [[ -e "$TMP/escape" || -e "$ROOT_SUPPORT/escape" || -e "$TMP/root/Library/escape" ]]; then fail "路径穿越文件被创建"; fi
+if [[ -e "$USER_IPC/cmd-7" ]]; then fail "非法命令文件未被清理"; fi
+
+# 5) 安全回归：符号链接命令被拒绝，目标文件不受影响
+printf 'id=8\ncmd=status\n' > "$TMP/secret"
+ln -s "$TMP/secret" "$USER_IPC/cmd-8"
+sleep 2
+if [[ -L "$USER_IPC/cmd-8" ]]; then fail "符号链接命令未被清理"; fi
+if [[ -e "$ROOT_IPC/result-8" ]]; then fail "符号链接命令不应被执行"; fi
+if [[ "$(cat "$TMP/secret")" != $'id=8\ncmd=status' ]]; then fail "符号链接目标被改动"; fi
+
+# 6) root 目录下的旧格式配置（daemon 每条命令前重新读取）按 AND 语义
+printf 'AUTO_BOOT=1\nAUTO_WAKE=0\n' > "$ROOT_SUPPORT/config"
+send_expect "status" "auto=0"
+printf 'AUTO_BOOT=1\nAUTO_WAKE=1\n' > "$ROOT_SUPPORT/config"
+send_expect "status" "auto=1"
+
 kill $DAEMON_PID 2>/dev/null || true
-[[ -s "$TMP/err.log" ]] && { echo "错误日志非空:"; cat "$TMP/err.log"; fail "daemon 产生错误日志"; }
-pass "命令通道往返、KEXT 状态、state 与 config 持久化全部正确"
+if [[ -s "$TMP/err.log" ]]; then echo "错误日志非空:"; cat "$TMP/err.log"; fail "daemon 产生错误日志"; fi
+pass "命令通道、旧配置迁移、非法 id 与符号链接防护、旧格式语义全部正确"
 
 printf '\n所有测试通过 ✓\n'
