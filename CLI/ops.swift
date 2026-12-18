@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 // 运维命令：install / upgrade / uninstall
 // daemon 模板与 plist 由 build.sh 生成到 Embedded.swift，编译进二进制，运行时不依赖源码目录。
@@ -123,10 +124,18 @@ func installApp(from tarPath: String? = nil) {
     _ = run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", appPath])
 }
 
+// 判断两个路径是否指向同一文件（处理相对路径、软链接与 argv[0] 写法差异，避免 install 覆盖自身报错）
+func sameFile(_ a: String, _ b: String) -> Bool {
+    var ia = stat()
+    var ib = stat()
+    guard lstat(a, &ia) == 0, lstat(b, &ib) == 0 else { return false }
+    return ia.st_dev == ib.st_dev && ia.st_ino == ib.st_ino
+}
+
 func installCLI() {
     step("安装 CLI 到 /usr/local/bin")
     let selfPath = CommandLine.arguments[0]
-    if selfPath == cliPath { say("  已在 \(cliPath)"); return }
+    if sameFile(selfPath, cliPath) { say("  已在 \(cliPath)"); return }
     sudoCheck(["/usr/bin/install", "-m", "0755", selfPath, cliPath])
     say("  已安装: \(cliPath)")
 }
