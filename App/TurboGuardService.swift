@@ -129,6 +129,7 @@ final class TurboGuardService: ObservableObject {
 
     func send(_ cmd: String) async {
         busy = true
+        lastMessage = ""   // 新操作开始时清掉上一次的错误提示
         defer { busy = false }
         let id = newCommandID()
         let content = "id=\(id)\ncmd=\(cmd)\n"
@@ -148,7 +149,9 @@ final class TurboGuardService: ObservableObject {
             if let result = try? String(contentsOfFile: resultPath, encoding: .utf8) {
                 let r = TurboCore.parseResult(result)
                 if r.id == id {
-                    lastMessage = r.message
+                    // 成功结果已由菜单头部状态（睿频已禁用/开启）与开关体现，不再重复文案；
+                    // 只在失败时给出提示，避免出现「睿频已禁用」写两遍之类的冗余。
+                    lastMessage = r.ok ? "" : r.message
                     refresh()
                     return
                 }
