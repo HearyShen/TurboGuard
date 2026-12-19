@@ -249,6 +249,10 @@ M 系列没有这套 Intel Turbo Boost KEXT 机制，也没有对应的 `kmutil 
 
 </details>
 
+## 项目档案
+
+想了解设计决策、演进脉络、踩过的坑与验证方法，见 [docs/](docs/README.md)：架构决策、演进历史、排错记录、测试体系、协作方式。
+
 ## 贡献
 
 欢迎 Issue 与 PR。请先读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解分支与审批流程。
