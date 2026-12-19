@@ -1,0 +1,85 @@
+# 演进历史
+
+从一份 shell 脚本到开源项目的脉络。日期为 2026 年 12 月。
+
+## 起点：解读现有脚本
+
+用户已有 `~/Downloads/tbs-boot-wake-update.sh`：root LaunchDaemon，开机等 120 秒、唤醒等 20 秒后重载 `com.rugarciap.DisableTurboBoost` KEXT 来禁用睿频，但每次要手动操作。
+
+用户诉求：做一个 macOS 菜单栏小工具，能看状态、能开关、轻量。
+
+## 第一阶段：菜单栏 App（v1.0.0，12-12）
+
+- **架构**：SwiftUI MenuBarExtra + 命令文件 + root daemon
+- **环境约束**：Intel i7-9750H / macOS 15.8.3 / 只有 Command Line Tools（无 Xcode）/ 0 签名身份
+- **设计对齐**：命名 TurboGuard、单色图标、菜单项不厌其简、不要全局快捷键
+- **迭代**：
+  - 废弃 App 的 2 秒 kmutil 轮询 → 事件驱动（省 40% 单核）
+  - 两个自动开关合并成一个 `AUTO_DISABLE`
+  - 图标从直角 → squircle → 修复翻转（三次返工）
+  - 分发从源码 clone → Release 预编译包
+- **真机验证**：开机前 2 分钟闪电开启、120 秒后带斜杠，图标自动切换
+
+## 第二阶段：CLI 化（v1.1.0，12-12 晚）
+
+用户洞察："缺一个 turboguard CLI 承载装/卸/升级和睿频控制，用户就不用留源码目录了。" 用户拍板：**CLI 轻量 + 按需下载**、**uninstall 彻底删 CLI 自身**。
+
+- daemon 脚本与 plist 编译时内嵌进 CLI，运行时零源码依赖
+- bootstrap 极简化：下载 CLI → 调 install → 临时目录删除
+- 版本号单一来源 `VERSION`
+- 命令 `auto` → `auto-disable`（用户指出语义不清）
+
+## 第三阶段：提权调试五连（v1.1.2 ~ v1.1.5，12-12 晚）
+
+install/upgrade/uninstall 卡在提权，连续四轮修复：
+
+| 版本 | 尝试 | 结果 |
+|---|---|---|
+| v1.1.2 | 修 `run()` 里 `readDataToEndOfFile()` 永久阻塞 | 修了卡死，但 sudo 交互仍失败 |
+| v1.1.3 | 显式 stdio 继承 + `-n` 预检测 | 密码明文、回车无效 |
+| v1.1.4 | `readpassphrase` | macOS 传 nil buffer 返回 nil，失败 |
+| v1.1.5 | **termios 自读密码 + sudo -S 喂入** | ✅ 成功 |
+
+**教训**：Swift Process 启动的交互式 sudo 拿不到 TTY；密码自己读、sudo 用 -S。
+
+## 第四阶段：细节打磨（v1.1.6 ~ v1.1.8，12-12 深夜）
+
+- **v1.1.6**：upgrade 先比对版本（Release 加 `latest-version` 资产），已是最新直接跳过
+- **v1.1.7**：修卸载重装后首次 status 显示"未知"——daemon 启动即写 state + CLI kmutil 兜底
+- **v1.1.8**：Core.swift 重构 + parseKV 空值 bug 修复，让源码与二进制对齐
+
+## 第五阶段：开源基建（12-12 晚）
+
+用户要求按正规开源项目标准整理：
+
+- README 重写（徽章/logo/架构图/FAQ）、LICENSE(MIT)、CONTRIBUTING、CHANGELOG
+- CI（GitHub Actions）、32 项单测、一键测试脚本 `scripts/test.sh`
+- 分支策略：一度建 develop，用户质疑"单人项目没必要" → 改为单分支 feature → PR → main
+- 图片返工：手绘菜单栏截图被用户否决 → 直接删掉整个截图小节
+- 最终仓库只剩 main 一个分支，受保护（PR + CI + 1 审批）
+
+## 第六阶段：安全加固（v1.1.9 ~ v1.1.10，12-18）
+
+这一阶段由另一条工作线合入（PR #5/#6）：
+
+- **v1.1.9**：IPC 安全加固——root 产出的文件迁到 root 拥有目录，堵住 symlink + chown 提权链；命令改 `cmd-<id>` 并严格校验；回执按 id 隔离
+- **v1.1.10**：菜单栏文案去重——成功状态由头部和开关体现，只在失败时显示警告提示
+
+## 版本一览
+
+| 版本 | 关键内容 |
+|---|---|
+| v1.0.0 | 菜单栏 App + daemon + 事件驱动 |
+| v1.1.0 | CLI 化，取消源码目录 |
+| v1.1.1 | `auto` → `auto-disable` |
+| v1.1.2 | 修 run() 阻塞 |
+| v1.1.3 | 显式 stdio + state 同步 |
+| v1.1.4 | readpassphrase（失败） |
+| v1.1.5 | termios + sudo -S（提权终于成功）|
+| v1.1.6 | upgrade 版本检查 |
+| v1.1.7 | 重装后状态未知修复 |
+| v1.1.8 | Core 重构 + parseKV 修复 |
+| v1.1.9 | IPC 安全加固 |
+| v1.1.10 | 菜单文案去重 |
+
+完整细节见 [CHANGELOG.md](../../CHANGELOG.md)。

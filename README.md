@@ -249,6 +249,10 @@ M 系列没有这套 Intel Turbo Boost KEXT 机制，也没有对应的 `kmutil 
 
 </details>
 
+## 项目上下文（开发者 / AI Agent）
+
+面向后续开发者与 AI Agent 的工程上下文见 [docs/](docs/README.md)：上手指南、概念澄清、架构决策、演进历史、排错记录、测试体系与协作方式。AI Agent 请先读 [docs/guides/AGENTS.md](docs/guides/AGENTS.md)。
+
 ## 贡献
 
 欢迎 Issue 与 PR。请先读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解分支与审批流程。
