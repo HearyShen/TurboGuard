@@ -13,31 +13,53 @@
 
 ## 从 0 到 1 阅读路径
 
-**第一步（必读）**：[AGENTS.md](AGENTS.md) — 项目全景、三层架构、硬约束、沙箱限制、常见任务配方。只读一份就读这份。
+**第一步（必读）**：[AGENTS.md](guides/AGENTS.md) — 项目全景、三层架构、硬约束、沙箱限制、常见任务配方。只读一份就读这份。
 
-**第二步（必读）**：[concepts.md](concepts.md) — 20 个常见困惑逐条解答：CLI 与 App 的关系、轮询开销、自动禁用语义、睿频效果验证、提权方案、工程约定等。
+**第二步（必读）**：[concepts.md](guides/concepts.md) — 20 个常见困惑逐条解答：CLI 与 App 的关系、轮询开销、自动禁用语义、睿频效果验证、提权方案、工程约定等。
 
 **第三步（按需）**：
 
 | 文档 | 什么时候读 |
 |---|---|
-| [architecture.md](architecture.md) | 要改架构、理解设计决策与权衡 |
-| [troubleshooting.md](troubleshooting.md) | 遇到诡异问题、想避免重复踩坑 |
-| [testing.md](testing.md) | 改完代码要验证、发布前检查 |
-| [evolution.md](evolution.md) | 了解来龙去脉、版本脉络 |
-| [collaboration.md](collaboration.md) | 准备提交 PR、发版 |
+| [architecture.md](reference/architecture.md) | 要改架构、理解设计决策与权衡 |
+| [troubleshooting.md](reference/troubleshooting.md) | 遇到诡异问题、想避免重复踩坑 |
+| [testing.md](reference/testing.md) | 改完代码要验证、发布前检查 |
+| [evolution.md](reference/evolution.md) | 了解来龙去脉、版本脉络 |
+| [collaboration.md](reference/collaboration.md) | 准备提交 PR、发版 |
+| [archive/](archive/README.md) | 想看项目起点的原始脚本与解读 |
 
-## 文档索引
+## 目录结构与文档索引
 
-| 文档 | 内容 | 行数 |
-|---|---|---|
-| [AGENTS.md](AGENTS.md) | AI Agent 上手指南：架构、约束、任务配方 | ~150 |
-| [concepts.md](concepts.md) | 概念澄清 FAQ：20 个理解困惑 | ~180 |
-| [architecture.md](architecture.md) | 架构分层、7 项设计决策、单一事实来源 | 91 |
-| [evolution.md](evolution.md) | v1.0.0 → v1.1.10 六阶段演进 | 85 |
-| [troubleshooting.md](troubleshooting.md) | 环境/Swift/性能/CI/验证类踩坑 | 60 |
-| [testing.md](testing.md) | 测试体系、真机核验清单、沙箱限制 | 70 |
-| [collaboration.md](collaboration.md) | 协作节奏、分工边界、发版流程 | 63 |
+按用途分四层，从"怎么上手"到"历史素材"：
+
+### `guides/` — 上手指南（先读）
+
+| 文档 | 内容 |
+|---|---|
+| [AGENTS.md](guides/AGENTS.md) | AI Agent 上手指南：架构、硬约束、沙箱限制、任务配方 |
+| [concepts.md](guides/concepts.md) | 概念澄清 FAQ：20 个常见困惑 |
+
+### `reference/` — 参考文档（按需查）
+
+| 文档 | 内容 |
+|---|---|
+| [architecture.md](reference/architecture.md) | 架构分层、7 项设计决策、单一事实来源 |
+| [evolution.md](reference/evolution.md) | v1.0.0 → v1.1.10 六阶段演进 |
+| [troubleshooting.md](reference/troubleshooting.md) | 环境/Swift/性能/CI/验证类踩坑 |
+| [testing.md](reference/testing.md) | 测试体系、真机核验清单、沙箱限制 |
+| [collaboration.md](reference/collaboration.md) | 协作节奏、分工边界、发版流程 |
+
+### `archive/` — 历史档案（只读）
+
+| 文档 | 内容 |
+|---|---|
+| [README.md](archive/README.md) | 归档说明与原则 |
+| [tbs-boot-wake-update.sh](archive/tbs-boot-wake-update.sh) | 项目起点的原始脚本（逐字节归档）|
+| [tbs-script-analysis.md](archive/tbs-script-analysis.md) | 脚本解读与它如何演进出 TurboGuard |
+
+### `assets/` — 图片资源
+
+logo、架构图（供根 README 与其他文档引用）。
 
 ## 一句话背景
 
@@ -59,4 +81,4 @@ turboguard CLI(控制)┘
 
 - 沙箱禁止 sudo、无真实 TTY：**提权链路无法亲自验证，不要假装通过**，标注"需用户真机测"
 - 证据导向：区分"机制证据"（KEXT 加载）与"效果证据"（实际频率），详见 concepts.md Q8-Q10
-- 改动前先读 [AGENTS.md](AGENTS.md) 第 5 节的硬约束，违反会出事
+- 改动前先读 [AGENTS.md](guides/AGENTS.md) 第 5 节的硬约束，违反会出事

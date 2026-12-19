@@ -2,8 +2,8 @@
 
 如果你是 AI Agent，接手本项目前请先读：
 
-1. **[docs/AGENTS.md](docs/AGENTS.md)** — 上手指南：架构、硬约束、沙箱限制、常见任务配方
-2. **[docs/concepts.md](docs/concepts.md)** — 概念澄清：20 个容易误解的问题
+1. **[docs/guides/AGENTS.md](docs/guides/AGENTS.md)** — 上手指南：架构、硬约束、沙箱限制、常见任务配方
+2. **[docs/guides/concepts.md](docs/guides/concepts.md)** — 概念澄清：20 个容易误解的问题
 
 再按需查 [docs/](docs/README.md) 下的架构、排错、测试、演进、协作文档。
 
@@ -15,4 +15,4 @@
 4. 不引入新的常驻轮询；状态变化用文件写事件通知
 5. 沙箱禁止 sudo、无 TTY：提权链路无法亲自验证，结论标注"需用户真机测"，不要假装通过
 
-详细约束与背景见 [docs/AGENTS.md](docs/AGENTS.md)。
+详细约束与背景见 [docs/guides/AGENTS.md](docs/guides/AGENTS.md)。

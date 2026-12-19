@@ -82,4 +82,4 @@ install/upgrade/uninstall 卡在提权，连续四轮修复：
 | v1.1.9 | IPC 安全加固 |
 | v1.1.10 | 菜单文案去重 |
 
-完整细节见 [CHANGELOG.md](../CHANGELOG.md)。
+完整细节见 [CHANGELOG.md](../../CHANGELOG.md)。

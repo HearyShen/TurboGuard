@@ -45,7 +45,7 @@ turboguard CLI(控制)┘
 - 回执：`/Library/Application Support/TurboGuard/ipc/result-<id>`（root 拥有，用户只读）
 - 权威状态：`/Library/Application Support/TurboGuard/ipc/state` 与 `config`（root 拥有，用户只读）
 
-`id` 是毫秒时间戳 + pid，必须与文件名一致且为纯数字。daemon 拒绝符号链接、非普通文件、属主不符者。详见 [architecture.md](architecture.md)。
+`id` 是毫秒时间戳 + pid，必须与文件名一致且为纯数字。daemon 拒绝符号链接、非普通文件、属主不符者。详见 [architecture.md](../reference/architecture.md)。
 
 ---
 
@@ -94,7 +94,7 @@ Resources/           Info.plist + AppIcon.icns
 
 1. **系统工具一律用绝对路径**（`/usr/bin/printf`、`/bin/sleep` …）。macOS 没有 `/bin/printf`，曾导致 daemon 失效。`check-paths.sh` 会拦截。
 2. **不要引入新的常驻轮询**。状态变化用文件写事件通知。daemon 的轮询间隔若改，同步更新 `BOOT_TICKS/WAKE_TICKS` 的派生计算（120/10/20 秒语义不能变）。
-3. **权限最小化**：App/CLI 不提权；CLI 运维命令用 `sudo -S` 从 stdin 喂密码，不用交互式 sudo（见 [troubleshooting.md](troubleshooting.md)）。
+3. **权限最小化**：App/CLI 不提权；CLI 运维命令用 `sudo -S` 从 stdin 喂密码，不用交互式 sudo（见 [troubleshooting.md](../reference/troubleshooting.md)）。
 4. **KEXT ID 单一事实**：改时同步 `App/Constants.swift` 的 `kextID` 与 daemon 脚本的 `KEXT_ID`。
 5. **版本号单一来源**：`VERSION` 文件。不要手改 `Embedded.swift` 或 Info.plist 的版本。
 6. **state 文件原地覆盖**（`>`），不能用 `mv` 替换——inode 变了 App 的监听会失效。
@@ -138,8 +138,8 @@ Resources/           Info.plist + AppIcon.icns
 | 文档 | 何时读 |
 |---|---|
 | [concepts.md](concepts.md) | **必读**：澄清常见理解困惑（CLI 与 App 关系、轮询、自动禁用语义、睿频验证等）|
-| [architecture.md](architecture.md) | 要改架构、理解设计权衡 |
-| [troubleshooting.md](troubleshooting.md) | 遇到诡异问题、避免重复踩坑 |
-| [testing.md](testing.md) | 改完代码怎么验证、真机核验清单 |
-| [evolution.md](evolution.md) | 了解来龙去脉、版本脉络 |
-| [collaboration.md](collaboration.md) | 协作节奏、分工边界、发版流程 |
+| [architecture.md](../reference/architecture.md) | 要改架构、理解设计权衡 |
+| [troubleshooting.md](../reference/troubleshooting.md) | 遇到诡异问题、避免重复踩坑 |
+| [testing.md](../reference/testing.md) | 改完代码怎么验证、真机核验清单 |
+| [evolution.md](../reference/evolution.md) | 了解来龙去脉、版本脉络 |
+| [collaboration.md](../reference/collaboration.md) | 协作节奏、分工边界、发版流程 |

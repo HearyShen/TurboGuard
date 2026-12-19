@@ -131,7 +131,7 @@ sudo powermetrics --samplers cpu_power -i 1000
 
 ### Q14：为什么提权方案这么绕（termios + sudo -S）？
 
-因为 Swift `Process` 启动的**交互式 sudo** 拿不到 TTY 控制——密码明文显示、回车无效，连续四轮修复才定型（详见 [troubleshooting.md](troubleshooting.md)）。最终方案：CLI 自己用 termios 关回显读密码，再用 `sudo -S` 从管道喂给 sudo，完全绕开 TTY 依赖。
+因为 Swift `Process` 启动的**交互式 sudo** 拿不到 TTY 控制——密码明文显示、回车无效，连续四轮修复才定型（详见 [troubleshooting.md](../reference/troubleshooting.md)）。最终方案：CLI 自己用 termios 关回显读密码，再用 `sudo -S` 从管道喂给 sudo，完全绕开 TTY 依赖。
 
 ### Q15：upgrade 为什么要先查版本？
 
@@ -169,7 +169,7 @@ macOS 原生 App 图标是连续圆角（squircle），不是普通圆弧圆角�
 
 ## 还没找到答案？
 
-- 架构设计细节 → [architecture.md](architecture.md)
-- 诡异问题根因 → [troubleshooting.md](troubleshooting.md)
-- 验证方法 → [testing.md](testing.md)
-- 演进脉络 → [evolution.md](evolution.md)
+- 架构设计细节 → [architecture.md](../reference/architecture.md)
+- 诡异问题根因 → [troubleshooting.md](../reference/troubleshooting.md)
+- 验证方法 → [testing.md](../reference/testing.md)
+- 演进脉络 → [evolution.md](../reference/evolution.md)
