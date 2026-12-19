@@ -95,7 +95,7 @@ Resources/           Info.plist + AppIcon.icns
 1. **系统工具一律用绝对路径**（`/usr/bin/printf`、`/bin/sleep` …）。macOS 没有 `/bin/printf`，曾导致 daemon 失效。`check-paths.sh` 会拦截。
 2. **不要引入新的常驻轮询**。状态变化用文件写事件通知。daemon 的轮询间隔若改，同步更新 `BOOT_TICKS/WAKE_TICKS` 的派生计算（120/10/20 秒语义不能变）。
 3. **权限最小化**：App/CLI 不提权；CLI 运维命令用 `sudo -S` 从 stdin 喂密码，不用交互式 sudo（见 [troubleshooting.md](../reference/troubleshooting.md)）。
-4. **KEXT ID 单一事实**：改时同步 `App/Constants.swift` 的 `kextID` 与 daemon 脚本的 `KEXT_ID`。
+4. **KEXT ID 三处同值，改时必须全部同步**：`App/Constants.swift` 的 `kextID`（App 状态匹配）、`CLI/main.swift` 的 `kextID`（status 兜底查询与 uninstall 提示）、`Daemon/turboguard-daemon.sh` 的 `KEXT_ID`（daemon 执行 kmutil load/unload）。漏改任一处都会导致行为不一致。
 5. **版本号单一来源**：`VERSION` 文件。不要手改 `Embedded.swift` 或 Info.plist 的版本。
 6. **state 文件原地覆盖**（`>`），不能用 `mv` 替换——inode 变了 App 的监听会失效。
 7. **改完必须跑 `./scripts/test.sh`**，CI 跑的是同一套。

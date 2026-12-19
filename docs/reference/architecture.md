@@ -86,6 +86,6 @@ Swift `Process` 启动的**交互式 sudo** 拿不到 TTY 控制——密码明�
 | 事项 | 来源 |
 |---|---|
 | 版本号 | `VERSION` 文件 |
-| KEXT ID | `App/Constants.swift` 的 `kextID` + daemon 脚本的 `KEXT_ID`（改一处要同步） |
+| KEXT ID（三处同值，改一处要全改）| `App/Constants.swift` 的 `kextID`（App 状态匹配）、`CLI/main.swift` 的 `kextID`（status 兜底 / uninstall 提示）、`Daemon/turboguard-daemon.sh` 的 `KEXT_ID`（kmutil load/unload）|
 | 自动禁用语义 | `CLI/Core.swift` 的 `autoDisable(fromConfig:)` + daemon 的 `read_config` |
 | 命令协议 | `CLI/Core.swift` 的 `makeCommand` / `parseResult` |
