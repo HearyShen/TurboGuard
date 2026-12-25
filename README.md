@@ -199,16 +199,16 @@ GitHub Release 资产：
 ## 开发
 
 ```bash
-./scripts/check-paths.sh    # 静态检查：验证脚本里的绝对路径都存在
-./scripts/build.sh          # 编译 + ad-hoc 签名，产出 App 与 CLI
-./scripts/test.sh           # 本地测试（语法、绝对路径、mock daemon 命令通道、CLI 纯逻辑）
+./scripts/release.sh --dry-run
 ```
+
+开发分支可离线构建、测试、打包并解包验签。候选 CLI 和 App 在 `build/candidate/`，可在合入前反复验证。[本地与真机验证方法](docs/reference/testing.md)
 
 `CLI/Core.swift` 是 CLI、App 与单元测试共用的纯逻辑（KV 解析、配置语义、版本比较），`build.sh` 会同时编进 App 与 CLI。
 
-CI（GitHub Actions）在每次 push 与 PR 时自动跑：编译 App 与 CLI、脚本语法检查、路径检查、单元测试与 mock 集成测试（含旧配置迁移、非法 id / 符号链接防护回归）。
+向 `main` 提 PR 或推送提交时，GitHub Actions 会运行脚本检查、单元测试、mock 集成测试和发布流程回归，并编译和验证 App 与 CLI。
 
-分支策略见 [CONTRIBUTING.md](CONTRIBUTING.md)：`main` 为受保护分支，只接受 PR；feature 分支提 PR 到 main，需通过 CI 并经审批人 Review 后才能合并。
+`main` 为受保护分支。开发分支完成本地验证和相关真机验收、通过 PR CI 并取得审批后合入。[贡献指南](CONTRIBUTING.md)
 
 常用脚本：
 
@@ -216,7 +216,7 @@ CI（GitHub Actions）在每次 push 与 PR 时自动跑：编译 App 与 CLI、
 |---|---|
 | `scripts/build.sh` | 编译 App + CLI，生成内嵌资源 |
 | `scripts/test.sh` | 本地跑全部检查与测试 |
-| `scripts/release.sh [版本]` | 编译并发布 Release 资产（维护者用） |
+| `scripts/release.sh` | 默认离线演练。维护者按[发布流程](CONTRIBUTING.md#发布)核对验收提交和 CI 后发布 |
 | `scripts/make-icon.swift` | 重新生成 App 图标 |
 
 ## 常见问题

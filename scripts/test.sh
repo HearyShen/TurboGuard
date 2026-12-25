@@ -20,6 +20,9 @@ section "2/5 绝对路径存在性检查"
 ./scripts/check-paths.sh || fail "存在无效的绝对路径"
 pass "所有绝对路径有效"
 
+/bin/zsh tests/release.sh || fail "发布流程回归测试失败"
+pass "离线演练、发布拦截、首次发布与同提交重试通过"
+
 section "3/5 内嵌资源与源文件一致性"
 if [[ ! -f CLI/Embedded.swift ]]; then
   ./scripts/build.sh >/dev/null 2>&1

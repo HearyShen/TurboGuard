@@ -18,7 +18,7 @@
 2. **实现**：小步提交，每步可验证
 3. **真机验证**：用户是本机操作的执行者（有 sudo、有 TTY）；我负责代码、编译、mock 测试、逻辑推理
 4. **问题定位**：用户贴现象/日志 → 我做最小复现或对照实验 → 找根因 → 修
-5. **发版**：VERSION + CHANGELOG → PR → 审批 → tag + release.sh
+5. **发版**：VERSION + CHANGELOG → 候选包验收 → PR CI 和审批 → 合入 → main CI → 发布 → 分发回归
 
 ## 分工边界
 
@@ -41,13 +41,7 @@
 
 ## 发版流程
 
-```bash
-# 1. 改 VERSION + CHANGELOG，重新 build（同步 Embedded.swift）
-# 2. feature 分支 → PR → 审批 → 合并 main
-# 3. 打 tag + 发布
-git tag vX.Y.Z && git push origin vX.Y.Z
-./scripts/release.sh vX.Y.Z
-```
+开发分支用 `./scripts/release.sh --dry-run` 生成[本地候选包](testing.md)，在合入前完成受影响场景的验证。正式发布由维护者按[贡献指南](../../CONTRIBUTING.md#发布)执行，脚本在全部检查通过后创建 tag。
 
 Release 三个资产：`turboguard`（CLI）、`TurboGuard.app.tar.gz`（App）、`latest-version`（版本检查用）。
 
