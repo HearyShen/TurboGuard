@@ -11,9 +11,9 @@ import Darwin
 let version = Embedded.version
 let label = "com.local.turboguard"
 let kextID = "com.rugarciap.DisableTurboBoost"
-let releaseBase = "https://github.com/HearyShen/TurboGuard/releases/latest/download"
-let appTarURL = "\(releaseBase)/TurboGuard.app.tar.gz"
-let latestVersionURL = "\(releaseBase)/latest-version"
+let releasesURL = "https://github.com/HearyShen/TurboGuard/releases"
+let appTarURL = "\(releasesURL)/download/v\(version)/TurboGuard.app.tar.gz"
+let latestVersionURL = "\(releasesURL)/latest/download/latest-version"
 
 let home = NSHomeDirectory()
 let userSupport = home + "/Library/Application Support/TurboGuard"
@@ -201,13 +201,18 @@ func usage() {
       auto-disable on|off 开/关自动禁用（开机与唤醒）
 
     运维（需管理员权限）:
-      install             安装/修复 daemon + 菜单栏 App
+      install [--app 路径] 安装/修复 daemon + 菜单栏 App，可指定本地 TurboGuard.app
       upgrade             从 GitHub Release 升级到最新版
       uninstall           卸载整套（含 CLI 自身）
 
       help                显示本帮助
       version             显示版本号
     """)
+}
+
+// 先让安装流程完成回滚和临时目录清理，再以失败状态退出。
+func runMaintenance(_ operation: () throws -> Void) {
+    do { try operation() } catch { die(error.localizedDescription) }
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -220,9 +225,13 @@ case "auto-disable":
     guard args.count == 2, ["on", "off"].contains(args[1]) else { die("用法: turboguard auto-disable on|off") }
     cmdControl("set-auto \(args[1])")
 case "logs":     cmdLogs()
-case "install":  opInstall()
-case "upgrade":  opUpgrade()
-case "uninstall": opUninstall()
+case "install":
+    guard args.count == 1 || (args.count == 3 && args[1] == "--app") else {
+        die("用法: turboguard install [--app 路径/TurboGuard.app]")
+    }
+    runMaintenance { try opInstall(localApp: args.count == 3 ? args[2] : nil) }
+case "upgrade":  runMaintenance(opUpgrade)
+case "uninstall": runMaintenance(opUninstall)
 case "version":  say(version)
 case "help", "-h", "--help": usage()
 default:
