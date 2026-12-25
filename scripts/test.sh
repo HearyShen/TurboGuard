@@ -50,6 +50,9 @@ swiftc CLI/Core.swift tests/main.swift -o "$TMP/core-tests" || fail "单测编�
 "$TMP/core-tests" || fail "单测未通过"
 pass "单测全部通过"
 
+/bin/zsh tests/install.sh || fail "安装与升级回归测试失败"
+pass "首次安装、本地 App 版本校验、升级中断回滚与重试通过"
+
 section "5/5 mock daemon 命令通道、旧配置迁移与安全回归测试"
 mkdir -p "$TMP/bin" "$TMP/home/Library/Application Support/TurboGuard/ipc" "$TMP/root"
 cat > "$TMP/bin/kmutil" <<MOCK
