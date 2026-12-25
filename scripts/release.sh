@@ -21,14 +21,14 @@ cd "$ROOT"
 
 say "编译 App + CLI（含静态检查）"
 ./scripts/check-paths.sh
-./scripts/build.sh
+./scripts/build.sh --release
 
 say "准备发布资产"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-cp build/turboguard "$WORK/turboguard"
+cp build/release/turboguard "$WORK/turboguard"
 # App 单独打包，CLI install 解压后复制到 /Applications
-tar -czf "$WORK/TurboGuard.app.tar.gz" -C build TurboGuard.app
+tar -czf "$WORK/TurboGuard.app.tar.gz" -C build/release TurboGuard.app
 xattr -dr com.apple.quarantine "$WORK/turboguard" "$WORK/TurboGuard.app.tar.gz" 2>/dev/null || true
 # latest-version：供 CLI upgrade 先比对版本，已是最新则跳过重装
 cat "$ROOT/VERSION" > "$WORK/latest-version"

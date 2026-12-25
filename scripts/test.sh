@@ -43,6 +43,12 @@ for name, embedded, source in checks:
 PY
 pass "daemon 模板、plist、版本号与源文件一致"
 
+# 与发版使用相同的编译入口，在 Apple Silicon runner 上也校验 Intel 产物。
+./scripts/build.sh --release
+/usr/bin/codesign --verify --deep --strict build/release/TurboGuard.app
+/usr/bin/codesign --verify --strict build/release/turboguard
+pass "Intel 发布包的架构、最低系统版本和签名正确"
+
 section "4/5 CLI 核心逻辑单元测试"
 TMP="$(mktemp -d)"
 trap '/bin/rm -rf "$TMP"' EXIT
