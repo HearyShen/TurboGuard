@@ -75,9 +75,9 @@ TurboGuard 完整继承了这个机制，并**额外**加了命令信箱轮询�
 
 ### Q7：状态是谁读的？App 自己查 kmutil 吗？
 
-**正常情况下不查。** daemon 是操作 KEXT 的人，它每次操作后用 `kmutil showloaded` 校验，把结果（`kext=on/off`）写进 `state` 文件。App 用 `DispatchSource` 监听这个文件的写事件，收到才刷新图标。
+daemon 在操作 KEXT 和处理 `status` 时用 `kmutil showloaded` 校验，把结果（`kext=on/off/unknown`）写进 `state` 文件。App 在 `DispatchSource` 注册成功时读取快照，随后根据写事件刷新图标。
 
-只有 App 首次启动、state 文件为空时才兜底查一次 kmutil。早期版本 App 每 2 秒查一次 kmutil，实测约占 40% 单核，已废弃。
+App 启动时若还没有状态文件，会兜底查一次。CLI 主动查询时最多等待 daemon 8 秒，服务尚未安装或超时则直接查询一次。早期版本 App 每 2 秒查一次 kmutil，实测约占 40% 单核，已废弃。
 
 ---
 

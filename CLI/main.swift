@@ -23,7 +23,6 @@ let legacyConfigFile = userSupport + "/config"
 let rootSupport = "/Library/Application Support/TurboGuard"
 let rootIPC = rootSupport + "/ipc"
 let configFile = rootSupport + "/config"
-let stateFile = rootIPC + "/state"
 
 let logFile = "/var/log/turboguard.log"
 let daemonPath = "/usr/local/sbin/turboguard-daemon"
@@ -121,11 +120,6 @@ func readConfigAuto() -> Bool? {
     return nil
 }
 
-func readState() -> Bool? {
-    guard let s = try? String(contentsOfFile: stateFile, encoding: .utf8) else { return nil }
-    return TurboCore.kextLoaded(fromState: s)
-}
-
 // 生成全局唯一命令 id：毫秒时间戳 + pid 尾数（避免 App/CLI 或并发进程撞号）
 func newCommandID() -> Int {
     let ms = Int(Date().timeIntervalSince1970 * 1000)
@@ -155,21 +149,31 @@ func send(_ cmd: String, timeout: TimeInterval = 45) -> (ok: Bool, message: Stri
     return (false, "超时：守护进程未响应，请确认已安装并运行")
 }
 
+func currentKextState(daemonInstalled: Bool) -> Bool? {
+    // 手动查询让 daemon 同步刷新菜单栏。预留一次 5 秒轮询和查询时间。
+    if daemonInstalled {
+        let reply = send("status", timeout: 8)
+        if reply.message.hasPrefix("kext=") {
+            let fields = reply.message.replacingOccurrences(of: " ", with: "\n")
+            return TurboCore.kextLoaded(fromState: fields)
+        }
+    }
+    // daemon 未安装或无法响应时，普通用户也可直接查询一次。
+    let result = run("/usr/bin/kmutil", ["showloaded"], capture: true)
+    guard result.code == 0 else { return nil }
+    return result.out.contains(kextID)
+}
+
 func cmdStatus() {
     let cpu = run("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"], capture: true).out
         .trimmingCharacters(in: .whitespacesAndNewlines)
-    // 优先读 daemon 写出的 root state；state 为空（如刚卸载重装、daemon 还没写）时用 kmutil 兜底查一次
-    var kext = readState()
-    if kext == nil {
-        let out = run("/usr/bin/kmutil", ["showloaded"], capture: true).out
-        kext = out.contains(kextID)
-    }
+    let installed = FileManager.default.fileExists(atPath: daemonPath)
+    let kext = currentKextState(daemonInstalled: installed)
     let auto = readConfigAuto()
     say("TurboGuard \(version)")
     say("  CPU:        \(cpu.isEmpty ? "未知" : cpu)")
     say("  睿频状态:   \(kext == true ? "已禁用" : kext == false ? "开启" : "未知")")
     say("  自动禁用:   \(auto == true ? "开启" : auto == false ? "关闭" : "未知")")
-    let installed = FileManager.default.fileExists(atPath: daemonPath)
     say("  daemon:     \(installed ? "已安装" : "未安装")")
 }
 
