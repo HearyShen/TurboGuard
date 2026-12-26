@@ -28,10 +28,23 @@ POLL_INTERVAL=10
 CMD_INTERVAL=5
 MAX_LOAD_ATTEMPTS=6
 AUTO_DISABLE=1
+KEXT_STATE=unknown
 
 log(){ /bin/echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*" >> "$LOG"; }
 err(){ /bin/echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*" >> "$ERRLOG"; }
-loaded(){ /usr/bin/kmutil showloaded 2>/dev/null | /usr/bin/grep -Fq "$KEXT_ID"; }
+
+# 只有查询成功且列表中缺少目标扩展时，才能确认已卸载。
+read_kext(){
+  local extensions
+  if ! extensions="$(/usr/bin/kmutil showloaded 2>/dev/null)"; then
+    KEXT_STATE=unknown
+    err "kmutil showloaded failed"
+  elif [[ "$extensions" == *"$KEXT_ID"* ]]; then
+    KEXT_STATE=on
+  else
+    KEXT_STATE=off
+  fi
+}
 
 ensure_dirs(){
   # 正常情况下由 CLI install 以 root:wheel 0755 创建；这里兜底并校正权限
@@ -95,10 +108,13 @@ migrate_legacy_config(){
 
 # 通告 KEXT 状态给菜单栏 App：原地覆盖写（保留 inode，App 的 DispatchSource 监听才持续有效）
 write_state(){
-  local val="off"
-  loaded && val="on"
-  /usr/bin/printf 'kext=%s\n' "$val" > "$STATE_FILE"
+  /usr/bin/printf 'kext=%s\n' "$KEXT_STATE" > "$STATE_FILE"
   /bin/chmod 0644 "$STATE_FILE" 2>/dev/null || true
+}
+
+refresh_state(){
+  read_kext
+  write_state
 }
 
 wake_marker(){
@@ -123,17 +139,21 @@ wake_marker(){
   /bin/echo "pmset:$marker"
 }
 
-load_kext(){
-  /usr/bin/kmutil load -b "$KEXT_ID" >>"$LOG" 2>>"$ERRLOG"
+change_kext(){
+  local action="$1" expected="$2" rc=0
+  /usr/bin/kmutil "$action" -b "$KEXT_ID" >>"$LOG" 2>>"$ERRLOG" || rc=$?
   /bin/sleep 1
-  loaded
+  read_kext
+  [[ "$rc" == 0 && "$KEXT_STATE" == "$expected" ]]
 }
 
 unload_kext(){
-  loaded || return 0
-  /usr/bin/kmutil unload -b "$KEXT_ID" >>"$LOG" 2>>"$ERRLOG"
-  /bin/sleep 1
-  ! loaded
+  read_kext
+  case "$KEXT_STATE" in
+    off) return 0 ;;
+    on) change_kext unload off ;;
+    unknown) return 1 ;;
+  esac
 }
 
 # 卸载并重载 KEXT：这是禁用睿频的实际动作
@@ -141,18 +161,23 @@ unload_kext(){
 reload_kext(){
   local reason="$1" attempt=1
   log "re-disable: $reason"
-  unload_kext || err "unload failed, continuing"
+  if ! unload_kext; then
+    err "cannot confirm unload, state=$KEXT_STATE"
+    write_state
+    return 1
+  fi
   while (( attempt <= MAX_LOAD_ATTEMPTS )); do
-    if load_kext; then
+    if change_kext load on; then
       log "KEXT loaded (attempt $attempt)"
       write_state
       return 0
     fi
-    err "load attempt $attempt failed"
+    err "load attempt $attempt failed, state=$KEXT_STATE"
+    [[ "$KEXT_STATE" == off ]] || break
     attempt=$((attempt + 1))
     (( attempt <= MAX_LOAD_ATTEMPTS )) && /bin/sleep 1
   done
-  err "FAILED after $MAX_LOAD_ATTEMPTS attempts"
+  write_state
   return 1
 }
 
@@ -215,14 +240,16 @@ process_cmd_file(){
   msg=""
   case "$cmd" in
     status)
-      val="off"; loaded && val="on"
-      msg="kext=$val auto=$AUTO_DISABLE"
+      refresh_state
+      [[ "$KEXT_STATE" == unknown ]] && ok=false
+      msg="kext=$KEXT_STATE auto=$AUTO_DISABLE"
       ;;
     disable|reload)
       if reload_kext "cmd:$cmd"; then msg="睿频已禁用"; else ok=false; msg="禁用失败"; fi
       ;;
     enable)
-      if unload_kext; then write_state; msg="睿频已恢复"; else ok=false; msg="恢复失败"; fi
+      if unload_kext; then msg="睿频已恢复"; else ok=false; msg="恢复失败"; fi
+      write_state
       ;;
     set-auto|set-autoboot|set-autowake)
       # set-autoboot/set-autowake 为旧命令别名，兼容旧客户端；统一控制同一个开关
@@ -235,7 +262,7 @@ process_cmd_file(){
         AUTO_DISABLE="$val"
         write_config
         # 触发 state 写事件，让菜单栏 App 刷新并重新读取 config 同步开关显示
-        write_state
+        refresh_state
         msg="自动禁用=$([[ "$AUTO_DISABLE" == 1 ]] && echo 开 || echo 关)"
       else
         ok=false
@@ -261,15 +288,10 @@ read_config
 log "daemon started"
 # 启动即写一次 state，避免刚安装/刚开机、120s 重载还没发生时 state 为空，
 # 导致菜单栏 App 与 CLI status 显示"未知"。
-write_state
+refresh_state
 
-if [[ "$AUTO_DISABLE" == "1" ]]; then
-  BOOT_TICKS=$((BOOT_DELAY / CMD_INTERVAL))
-  log "boot reload scheduled in ${BOOT_DELAY}s"
-else
-  BOOT_TICKS=0
-  log "auto-disable off, skip boot reload"
-fi
+BOOT_TICKS=$((BOOT_DELAY / CMD_INTERVAL))
+log "boot auto-disable check scheduled in ${BOOT_DELAY}s"
 
 LAST_WAKE="$(wake_marker)"
 log "watcher active, marker=$LAST_WAKE"
@@ -286,9 +308,13 @@ while true; do
   (( TICK % 60 == 0 )) && purge_old_results
 
   if (( TICK == BOOT_TICKS )); then
-    reload_kext "boot" || true
     read_config
-    LAST_WAKE="$(wake_marker)"
+    if [[ "$AUTO_DISABLE" == "1" ]]; then
+      reload_kext "boot" || true
+      LAST_WAKE="$(wake_marker)"
+    else
+      log "auto-disable off, skip boot reload"
+    fi
   fi
 
   if (( PENDING_WAKE == 1 && TICK >= WAKE_FIRE )); then

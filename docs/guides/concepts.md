@@ -75,9 +75,9 @@ TurboGuard 完整继承了这个机制，并**额外**加了命令信箱轮询�
 
 ### Q7：状态是谁读的？App 自己查 kmutil 吗？
 
-**正常情况下不查。** daemon 是操作 KEXT 的人，它每次操作后用 `kmutil showloaded` 校验，把结果（`kext=on/off`）写进 `state` 文件。App 用 `DispatchSource` 监听这个文件的写事件，收到才刷新图标。
+daemon 在操作 KEXT 和处理 `status` 时用 `kmutil showloaded` 校验，把结果（`kext=on/off/unknown`）写进 `state` 文件。App 在 `DispatchSource` 注册成功时读取快照，随后根据写事件刷新图标。
 
-只有 App 首次启动、state 文件为空时才兜底查一次 kmutil。早期版本 App 每 2 秒查一次 kmutil，实测约占 40% 单核，已废弃。
+App 启动时若还没有状态文件，会兜底查一次。CLI 主动查询时最多等待 daemon 8 秒，服务尚未安装或超时则直接查询一次。早期版本 App 每 2 秒查一次 kmutil，实测约占 40% 单核，已废弃。
 
 ---
 
@@ -135,7 +135,7 @@ sudo powermetrics --samplers cpu_power -i 1000
 
 ### Q15：upgrade 为什么要先查版本？
 
-早期 upgrade 无条件下载重装，和 install 没区别。现在 Release 里放一个 `latest-version` 小文件，CLI 先比对：相同则提示"已是最新版本"直接返回，不提权、不下载。用文本资产而非 GitHub API，是因为 API 端点在该环境超时。
+CLI 先读取 Release 中的 `latest-version`。本地版本相同且 App 完整时直接返回。旧版升级如果只替换了 CLI，重试时会补装与 CLI 匹配的 App 和 daemon。升级到新版本时，临时目录中的新 CLI 先备齐同一版本的组件，等服务和 App 安装成功后再替换系统 CLI。
 
 ---
 

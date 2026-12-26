@@ -1,0 +1,147 @@
+#!/bin/zsh
+# 在临时目录运行两版 CLI。测试副本中的系统目录、下载和服务管理全部重定向。
+set -euo pipefail
+cd "${0:A:h:h}"
+trial="$(/usr/bin/mktemp -d)"
+trial="${trial:A}"
+trap '/bin/rm -rf "$trial"' EXIT
+/bin/mkdir -p "$trial"/{Applications,Library/LaunchDaemons,tmp,source/TurboGuard.app/Contents/MacOS}
+
+for file in main.swift ops.swift; do
+  /usr/bin/sed \
+    -e "s|NSHomeDirectory()|\"$trial/user\"|g" \
+    -e "s|NSTemporaryDirectory()|\"$trial/tmp/\"|g" \
+    -e "s|\"/Library/|\"$trial/Library/|g" \
+    -e "s|\"/Applications/|\"$trial/Applications/|g" \
+    -e "s|\"/usr/local/|\"$trial/usr/local/|g" \
+    -e "s|\"/var/log/|\"$trial/log/|g" \
+    -e "s|\"/usr/bin/sudo\"|\"$trial/admin\"|g" \
+    -e "s|\"/usr/bin/curl\"|\"$trial/fetch\"|g" \
+    -e 's|"/usr/bin/pkill"|"/usr/bin/false"|g' \
+    -e 's|"/usr/bin/open"|"/usr/bin/false"|g' \
+    "CLI/$file" > "$trial/$file"
+done
+if /usr/bin/grep -Eq '"/(usr/bin/(sudo|curl|pkill|open)"|Applications/|Library/|usr/local/)' "$trial"/*.swift; then
+  echo "测试副本的系统路径未完全重定向" >&2
+  exit 1
+fi
+
+/bin/cat > "$trial/admin" <<'ADMIN'
+#!/bin/zsh
+set -eu
+base="${0:A:h}"
+[[ "$1" == -n ]] && exit 0
+shift 3
+case "$1" in
+  /bin/launchctl)
+    case "$2" in
+      print) [[ "$3" == system/com.local.turboguard && -f "$base/running" ]] ;;
+      bootout)
+        /usr/bin/touch "$base/stopped"
+        /bin/rm -f "$base/running" ;;
+      bootstrap)
+        if [[ -e "$base/fail-service" ]] && ! /usr/bin/grep -qx old "$base/usr/local/sbin/turboguard-daemon"; then
+          exit 1
+        fi
+        /usr/bin/touch "$base/running" ;;
+    esac ;;
+  /usr/bin/install)
+    [[ "$argv[-1]" == "$base"/* ]] || exit 2
+    if [[ -e "$base/fail-cli" && "$argv[-1]" == "$base/usr/local/bin/turboguard" ]]; then exit 1; fi
+    shift
+    /usr/bin/install -U "$@" ;;
+  /bin/mkdir|/bin/mv|/bin/rm)
+    utility="$1"
+    shift
+    for item in "$@"; do
+      [[ "$item" == -* || "$item" == "$base"/* ]] || exit 2
+    done
+    "$utility" "$@" ;;
+  /usr/sbin/chown|/bin/chmod|/usr/bin/touch) exit 0 ;;
+  *) exit 2 ;;
+esac
+ADMIN
+
+/bin/cat > "$trial/fetch" <<'FETCH'
+#!/bin/zsh
+set -eu
+base="${0:A:h}"
+out="$argv[-1]"
+[[ "$out" == "$base"/* ]] || exit 2
+case "$argv[-3]" in
+  */latest/download/latest-version) echo 2.0.0 > "$out" ;;
+  */download/v2.0.0/turboguard|*/latest/download/turboguard) /bin/cp "$base/cli-2" "$out" ;;
+  */download/v2.0.0/TurboGuard.app.tar.gz)
+    [[ -e "$base/fail-fetch" ]] && exit 28
+    /bin/cp "$base/app.tar.gz" "$out" ;;
+  *) exit 2 ;;
+esac
+FETCH
+/bin/chmod +x "$trial/admin" "$trial/fetch"
+
+app="$trial/source/TurboGuard.app"
+cli="$trial/usr/local/bin/turboguard"
+installed="$trial/Applications/TurboGuard.app"
+/bin/cp Resources/Info.plist "$app/Contents/Info.plist"
+/bin/cp /usr/bin/true "$app/Contents/MacOS/TurboGuard"
+for major in 1 2; do
+  /usr/bin/sed "s/static let version = .*/static let version = \"$major.0.0\"/" \
+    CLI/Embedded.swift > "$trial/Embedded.swift"
+  /usr/bin/swiftc "$trial"/{main,ops,Embedded}.swift CLI/Core.swift -o "$trial/cli-$major"
+done
+
+expect_failure(){
+  local expected="$1"
+  shift
+  if "$@" >"$trial/result" 2>&1 || ! /usr/bin/grep -qF "$expected" "$trial/result"; then
+    /bin/cat "$trial/result"
+    exit 1
+  fi
+}
+
+/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.0.0' "$app/Contents/Info.plist"
+"$trial/cli-1" install --app "$app" >/dev/null
+[[ -x "$cli" && -x "$trial/usr/local/sbin/turboguard-daemon" && -d "$installed" && -f "$trial/running" ]]
+expect_failure "App 版本" "$trial/cli-2" install --app "$app"
+[[ ! -e "$trial/stopped" ]]
+
+# 准备 2.0.0。给旧安装加标记，确认失败后恢复的确实是原文件。
+/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 2.0.0' "$app/Contents/Info.plist"
+/usr/bin/tar -czf "$trial/app.tar.gz" -C "$trial/source" TurboGuard.app
+/usr/bin/touch "$installed/old"
+echo old > "$trial/usr/local/sbin/turboguard-daemon"
+for failure in fail-fetch fail-service fail-cli; do
+  /bin/rm -f "$trial/stopped"
+  /usr/bin/touch "$trial/$failure"
+  expect_failure "升级失败" "$cli" upgrade
+  if [[ "$failure" == fail-fetch ]]; then
+    [[ ! -e "$trial/stopped" ]]
+  else
+    [[ -e "$trial/stopped" ]]
+  fi
+  [[ "$("$cli" version)" == 1.0.0 && -f "$trial/running" && -f "$installed/old" ]]
+  [[ "$(/bin/cat "$trial/usr/local/sbin/turboguard-daemon")" == old ]]
+  /bin/rm "$trial/$failure"
+done
+"$cli" upgrade >/dev/null
+[[ "$("$cli" version)" == 2.0.0 && -f "$trial/running" && ! -f "$installed/old" ]]
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed/Contents/Info.plist")" == 2.0.0 ]]
+
+# 旧版升级可能只换了 CLI。修复版本不一致后，再次检查应直接返回。
+/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.0.0' "$installed/Contents/Info.plist"
+"$cli" upgrade >/dev/null
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed/Contents/Info.plist")" == 2.0.0 ]]
+/bin/rm -f "$trial/stopped"
+"$cli" upgrade >/dev/null
+[[ ! -e "$trial/stopped" ]]
+
+# 一键安装在没有旧源码目录时也应成功退出。
+/usr/bin/sed \
+  -e 's|/usr/sbin/sysctl -n machdep.cpu.brand_string|/bin/echo Intel|' \
+  -e "s|mktemp -d|/usr/bin/mktemp -d \"$trial/tmp/boot.XXXXXX\"|" \
+  -e "s|/usr/bin/curl|\"$trial/fetch\"|" \
+  -e 's|sudo -v|/usr/bin/true|' \
+  -e "s|\$HOME/.local/share/TurboGuard|$trial/legacy|" \
+  scripts/bootstrap.sh > "$trial/boot.sh"
+if /usr/bin/grep -Eq 'sudo -v|/usr/bin/curl' "$trial/boot.sh"; then exit 1; fi
+/bin/zsh "$trial/boot.sh" >/dev/null

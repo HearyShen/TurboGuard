@@ -67,14 +67,14 @@ App / CLI ──写 cmd-<id>──> daemon 每 5s 扫信箱、执行、写 resul
 
 - **命令通道**：每条命令一个独立文件 `cmd-<id>`（`id` 为毫秒时间戳 + pid 尾数）。daemon 只接受属主为安装用户、非符号链接的普通文件，且文件名必须与内容里的纯数字 `id` 一致；处理完立即删除。回执按 id 隔离，不串号、不会读到陈旧结果。
 - **root 不向用户可写目录写任何文件**：`state` / `result-<id>` / `config` 全部落在 root 拥有、`0755` 的运行目录里，用户只读；旧版留在用户目录的 `config` 会在升级后首次安装 / 启动时自动迁移。
-- **状态以 daemon 为准**：它每次操作 KEXT 后都用 `kmutil` 校验，再把结果写进 `state`。App 和 CLI 读它就行，不重复查内核。
+- **状态以 daemon 为准**：操作结束后 daemon 把实测结果写进 `state`。查询失败时，菜单栏显示问号，CLI 显示「未知」。其他工具改变 KEXT 后，可运行 `turboguard status` 主动查询并刷新菜单栏，通常要等一次命令轮询。
 - **事件驱动**：App 用 `DispatchSource` 监听 `state` 的写事件，空闲时零调用、不轮询。（早期版本每 2 秒跑一次 `kmutil`，实测约占 40% 单核，已废弃。）
 
 完整的重载时机：
 
 - **开机**：等 120 秒让电源管理初始化稳定，再重载 KEXT
 - **唤醒**：检测到 `kern.waketime` 变化后等 20 秒重载
-- 两个时刻都受「自动禁用」开关控制；关掉开关 daemon 照常运行，只是不再主动重载
+- 两个时刻都在等待结束时读取「自动禁用」开关，等待期间的切换会影响当次重载
 
 ## 前置要求
 
@@ -102,8 +102,10 @@ git clone https://github.com/HearyShen/TurboGuard.git
 cd TurboGuard
 ./scripts/check-paths.sh    # 静态检查：脚本里调用的系统工具路径都存在
 ./scripts/build.sh          # 编译并 ad-hoc 签名，产出 build/TurboGuard.app 与 build/turboguard
-./build/turboguard install  # CLI 自行安装整套（需 sudo 一次）
+./build/turboguard install --app ./build/TurboGuard.app  # 使用本次构建的 App（需 sudo 一次）
 ```
+
+指定 `--app` 时，安装器检查本地 App 和 CLI 版本是否一致。直接运行 `turboguard install` 会下载与 CLI 版本对应的发布包。
 
 </details>
 
@@ -123,7 +125,7 @@ turboguard help                     # 帮助
 运维命令（需管理员权限）：
 
 ```bash
-turboguard upgrade                  # 检查版本，有新版本才升级 CLI / daemon / App
+turboguard upgrade                  # 检查并更新整套组件，也可重试上次中断的升级
 turboguard uninstall                # 彻底卸载，含 CLI 自身，系统无残留
 ```
 
@@ -199,24 +201,24 @@ GitHub Release 资产：
 ## 开发
 
 ```bash
-./scripts/check-paths.sh    # 静态检查：验证脚本里的绝对路径都存在
-./scripts/build.sh          # 编译 + ad-hoc 签名，产出 App 与 CLI
-./scripts/test.sh           # 本地测试（语法、绝对路径、mock daemon 命令通道、CLI 纯逻辑）
+./scripts/release.sh --dry-run
 ```
+
+开发分支可离线构建、测试、打包并解包验签。候选 CLI 和 App 在 `build/candidate/`，可在合入前反复验证。[本地与真机验证方法](docs/reference/testing.md)
 
 `CLI/Core.swift` 是 CLI、App 与单元测试共用的纯逻辑（KV 解析、配置语义、版本比较），`build.sh` 会同时编进 App 与 CLI。
 
-CI（GitHub Actions）在每次 push 与 PR 时自动跑：编译 App 与 CLI、脚本语法检查、路径检查、单元测试与 mock 集成测试（含旧配置迁移、非法 id / 符号链接防护回归）。
+向 `main` 提 PR 或推送提交时，GitHub Actions 会运行脚本检查、单元测试、mock 集成测试和发布流程回归，并编译和验证 App 与 CLI。
 
-分支策略见 [CONTRIBUTING.md](CONTRIBUTING.md)：`main` 为受保护分支，只接受 PR；feature 分支提 PR 到 main，需通过 CI 并经审批人 Review 后才能合并。
+`main` 为受保护分支。开发分支完成本地验证和相关真机验收、通过 PR CI 并取得审批后合入。[贡献指南](CONTRIBUTING.md)
 
 常用脚本：
 
 | 脚本 | 用途 |
 |---|---|
-| `scripts/build.sh` | 编译 App + CLI，生成内嵌资源 |
+| `scripts/build.sh` | 默认编译本机架构的 App 和 CLI。加 `--release` 生成 `build/release/` 下的 Intel 版本，校验架构及最低系统版本 |
 | `scripts/test.sh` | 本地跑全部检查与测试 |
-| `scripts/release.sh [版本]` | 编译并发布 Release 资产（维护者用） |
+| `scripts/release.sh` | 默认离线演练。维护者按[发布流程](CONTRIBUTING.md#发布)核对验收提交和 CI 后发布 |
 | `scripts/make-icon.swift` | 重新生成 App 图标 |
 
 ## 常见问题

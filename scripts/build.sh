@@ -2,9 +2,18 @@
 set -euo pipefail
 
 ROOT="${0:A:h:h}"
-APP="$ROOT/build/TurboGuard.app"
+TG_BUILD="$ROOT/build"
+TG_ARCH="$(/usr/bin/uname -m)"
+if [[ "${1:-}" == "--release" ]]; then
+  # 发布包始终给 Intel Mac 使用，单独输出以保留本机 CLI 供开发和 CI 运行。
+  TG_BUILD="$TG_BUILD/release"
+  TG_ARCH=x86_64
+fi
+TG_MIN_OS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$ROOT/Resources/Info.plist")"
+TG_TARGET="$TG_ARCH-apple-macosx$TG_MIN_OS"
+APP="$TG_BUILD/TurboGuard.app"
 CONTENTS="$APP/Contents/MacOS"
-CLI_BIN="$ROOT/build/turboguard"
+CLI_BIN="$TG_BUILD/turboguard"
 
 echo "==> 编译 SwiftUI App"
 mkdir -p "$CONTENTS" "$APP/Contents/Resources"
@@ -15,7 +24,7 @@ VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VER" "$APP/Contents/Info.plist"
 
-swiftc -parse-as-library -O \
+/usr/bin/swiftc -target "$TG_TARGET" -parse-as-library -O \
   "$ROOT/App/main.swift" \
   "$ROOT/App/StatusBarView.swift" \
   "$ROOT/App/TurboGuardService.swift" \
@@ -49,13 +58,23 @@ enum Embedded {{
 PY
 
 echo "==> 编译 turboguard CLI"
-swiftc -O \
+/usr/bin/swiftc -target "$TG_TARGET" -O \
   "$ROOT/CLI/main.swift" \
   "$ROOT/CLI/ops.swift" \
   "$ROOT/CLI/Core.swift" \
   "$ROOT/CLI/Embedded.swift" \
   -o "$CLI_BIN"
 codesign --force --sign - "$CLI_BIN"
+
+for binary in "$CONTENTS/TurboGuard" "$CLI_BIN"; do
+  actual_arch="$(/usr/bin/lipo -archs "$binary")"
+  actual_os="$(/usr/bin/vtool -show-build "$binary" | /usr/bin/awk '$1 == "minos" {print $2}')"
+  if [[ "$actual_arch" != "$TG_ARCH" || "$actual_os" != "$TG_MIN_OS" ]]; then
+    echo "$binary 构建目标不符，期望 $TG_TARGET，实际 $actual_arch macOS $actual_os" >&2
+    exit 1
+  fi
+done
+echo "==> App 和 CLI 构建目标已验证 $TG_TARGET"
 
 echo "==> 完成"
 echo "  App: $APP"

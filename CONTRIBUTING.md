@@ -12,7 +12,7 @@
 - PR 合并前必须通过 CI
 - PR 合并前至少需要 1 个审批（审批人：仓库所有者）
 
-单人项目不需要 develop 这类中间分支：main 的 PR + CI + 审批已经是完整的质量门槛，feature 分支直接提 PR 到 main 即可。
+开发分支直接提 PR 到 `main`，在合入前完成下列验证。
 
 ## PR 流程
 
@@ -32,20 +32,17 @@
    Add version check before upgrade
    ```
 
-3. **本地验证**：提交前跑一遍
+3. **在开发分支验证**。修改 `VERSION` 或 daemon 后，构建会重新生成 `CLI/Embedded.swift`，请一并提交。用最终提交再跑一次
 
    ```bash
-   ./scripts/check-paths.sh
-   ./scripts/test.sh
+   ./scripts/release.sh --dry-run
    ```
 
-4. **推分支、开 PR**：目标分支选 `main`，在 PR 描述里写清「改了什么 / 为什么 / 怎么验证」。
+4. **开 PR 到 main**。按[测试清单](docs/reference/testing.md)用本地候选包复现原问题、验证修复和相关回归。在 PR 正文记录环境、操作和结果。涉及安装、升级、KEXT、开机或唤醒时，由测试者在 Intel Mac 上验证受影响的场景。还有待测项时保持 Draft。
 
-5. **等 CI + 审批**：PR 触发 CI（编译 + 单测 + 脚本检查）。CI 全绿后，由审批人（仓库所有者）Review 并批准。
+5. **记录验收**。测试者确认通过后，在 PR 正文单独写一行 `验收通过 <SHA>`，将 `<SHA>` 替换为演练输出的 40 位候选提交号。更新代码或同步 main 后，重新验证并更新记录。纯文档等改动可说明真机测试不适用的原因。
 
-6. **合并**：审批通过后由审批人合并到 `main`。准备发布时，在 main 上打 tag 触发发布。
-
-> 你即审批人：PR 需要你在 GitHub 上点 Approve 才能合并；CI 是硬门槛，挂了就不能合。
+6. **合入**。最终提交的 PR CI 成功且取得审批后再合并。CI 排队、取消或失败时，等待或修复后重跑。
 
 ## 开发规范
 
@@ -63,6 +60,7 @@
 
 - 所有 shell 脚本的 `zsh -n` 语法检查
 - 所有绝对路径的存在性检查
+- 临时 Git 仓库和模拟 GitHub API 下的发布准出检查
 - 内嵌资源（daemon 模板 + plist + 版本号）与源文件的一致性
 - CLI 纯逻辑单元测试（KV 解析、配置读取、状态判断）
 - mock kmutil 的 daemon 命令通道端到端测试
@@ -71,13 +69,14 @@ CI 在 macOS runner 上跑同样的检查，外加 App 与 CLI 的完整编译�
 
 ## 发布
 
-发布由维护者执行，走 `scripts/release.sh`：
+维护者在发布 PR 中更新 `VERSION` 和 `CHANGELOG.md`，版本号遵循语义化版本（MAJOR.MINOR.PATCH）。验收范围包括自上次发布以来的变更。合入后等该提交的 main CI 成功，再从干净的 main 执行。将 `vX.Y.Z` 换成 `VERSION` 对应的 tag。
 
 ```bash
-# 1. 更新 VERSION 与 CHANGELOG.md，走 PR 合并到 main
-# 2. 打 tag 并运行发布脚本（会编译并上传 Release 资产）
-git tag vX.Y.Z && git push origin vX.Y.Z
-./scripts/release.sh vX.Y.Z
+git switch main
+git pull --ff-only origin main
+./scripts/release.sh --publish vX.Y.Z
 ```
 
-版本号遵循语义化版本（MAJOR.MINOR.PATCH）。
+发布需要已登录的 GitHub CLI。脚本从该提交重新构建、测试并核验 Intel 产物。它核对发布 PR 的验收记录、合入前的 PR CI、同一 main 提交的 push CI，以及验收提交和 main 的文件树。检查全部通过后才创建远端 tag，并上传本次核验的三个资产。
+
+如果中断时只有指向同一提交的 tag，可以重跑。发现已有 Release 或草稿时脚本会停止，请先检查上传状态。正式版需要修复时走新版本 PR。发布后做[公开分发回归](docs/reference/testing.md#发布后回归)。

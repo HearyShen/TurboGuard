@@ -2,6 +2,20 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。完整提交历史见 [Git log](https://github.com/HearyShen/TurboGuard/commits/main)。
 
+## [1.1.11] - 2026-12-26
+
+### Fixed
+- 发布构建按 `Info.plist` 的 `LSMinimumSystemVersion`（13.0）显式指定 Intel `x86_64` 目标；`build.sh --release` 独立输出到 `build/release/` 并用 `lipo`/`vtool` 校验架构与最低系统版本（#14）
+- KEXT 查询/重载失败时的状态回执失实：区分 `on`/`off`/`unknown`，`change_kext` 同时校验退出码与查询结果，失败也把最后一次检查结果原地写回 `state`（#8）
+- 开机 120 秒等待结束时重新读取自动禁用开关，等待期内双向切换都按到期时配置执行（#9）
+- `status` 主动向 daemon 查询当前状态并同步菜单栏；菜单栏监听注册成功后补读快照，不再停在初始化旧值（#10）
+- 升级/安装先以临时目录备齐并校验同版本 CLI / App / daemon / plist，下载失败不动现有服务；切换过程加锁、失败逆序回滚，最后才替换系统 CLI；修复中断后重试误报“已是最新版”（#11）
+- 全新安装按需创建缺失的 `/usr/local/bin`、`/usr/local/sbin`；`bootstrap.sh` 在无旧源码目录时不再错误返回 1（#12）
+- 源码安装支持 `install --app <TurboGuard.app>`，使用本次构建的 App 并校验版本（#13）
+
+### Added
+- 发布流程：`release.sh --dry-run` 离线构建并验签/版本/架构校验候选包（`build/candidate/`）；`release.sh --publish vX.Y.Z` 在核对验收记录、PR CI、main CI 与目标提交后才创建 tag/Release；补充 PR 模板与发布拦截回归测试（#18）
+
 ## [1.1.10] - 2026-12-18
 
 ### Fixed

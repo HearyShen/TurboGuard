@@ -7,10 +7,10 @@ struct StatusBarView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Circle()
-                    .fill(service.state.kextLoaded ? Color.green : Color.orange)
+                    .fill(service.state.kextLoaded == true ? Color.green : Color.orange)
                     .frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(service.state.kextLoaded ? "睿频已禁用" : "睿频开启")
+                    Text(service.state.indicator.text)
                         .font(.system(size: 13, weight: .medium))
                     Text(service.state.cpu)
                         .font(.system(size: 11))

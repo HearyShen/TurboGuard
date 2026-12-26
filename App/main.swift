@@ -8,7 +8,7 @@ struct TurboGuardApp: App {
         MenuBarExtra {
             StatusBarView(service: service)
         } label: {
-            Image(systemName: service.state.kextLoaded ? "bolt.slash.fill" : "bolt.fill")
+            Image(systemName: service.state.indicator.symbol)
         }
         .menuBarExtraStyle(.menu)
     }

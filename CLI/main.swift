@@ -11,9 +11,9 @@ import Darwin
 let version = Embedded.version
 let label = "com.local.turboguard"
 let kextID = "com.rugarciap.DisableTurboBoost"
-let releaseBase = "https://github.com/HearyShen/TurboGuard/releases/latest/download"
-let appTarURL = "\(releaseBase)/TurboGuard.app.tar.gz"
-let latestVersionURL = "\(releaseBase)/latest-version"
+let releasesURL = "https://github.com/HearyShen/TurboGuard/releases"
+let appTarURL = "\(releasesURL)/download/v\(version)/TurboGuard.app.tar.gz"
+let latestVersionURL = "\(releasesURL)/latest/download/latest-version"
 
 let home = NSHomeDirectory()
 let userSupport = home + "/Library/Application Support/TurboGuard"
@@ -23,7 +23,6 @@ let legacyConfigFile = userSupport + "/config"
 let rootSupport = "/Library/Application Support/TurboGuard"
 let rootIPC = rootSupport + "/ipc"
 let configFile = rootSupport + "/config"
-let stateFile = rootIPC + "/state"
 
 let logFile = "/var/log/turboguard.log"
 let daemonPath = "/usr/local/sbin/turboguard-daemon"
@@ -121,11 +120,6 @@ func readConfigAuto() -> Bool? {
     return nil
 }
 
-func readState() -> Bool? {
-    guard let s = try? String(contentsOfFile: stateFile, encoding: .utf8) else { return nil }
-    return TurboCore.kextLoaded(fromState: s)
-}
-
 // 生成全局唯一命令 id：毫秒时间戳 + pid 尾数（避免 App/CLI 或并发进程撞号）
 func newCommandID() -> Int {
     let ms = Int(Date().timeIntervalSince1970 * 1000)
@@ -155,21 +149,31 @@ func send(_ cmd: String, timeout: TimeInterval = 45) -> (ok: Bool, message: Stri
     return (false, "超时：守护进程未响应，请确认已安装并运行")
 }
 
+func currentKextState(daemonInstalled: Bool) -> Bool? {
+    // 手动查询让 daemon 同步刷新菜单栏。预留一次 5 秒轮询和查询时间。
+    if daemonInstalled {
+        let reply = send("status", timeout: 8)
+        if reply.message.hasPrefix("kext=") {
+            let fields = reply.message.replacingOccurrences(of: " ", with: "\n")
+            return TurboCore.kextLoaded(fromState: fields)
+        }
+    }
+    // daemon 未安装或无法响应时，普通用户也可直接查询一次。
+    let result = run("/usr/bin/kmutil", ["showloaded"], capture: true)
+    guard result.code == 0 else { return nil }
+    return result.out.contains(kextID)
+}
+
 func cmdStatus() {
     let cpu = run("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"], capture: true).out
         .trimmingCharacters(in: .whitespacesAndNewlines)
-    // 优先读 daemon 写出的 root state；state 为空（如刚卸载重装、daemon 还没写）时用 kmutil 兜底查一次
-    var kext = readState()
-    if kext == nil {
-        let out = run("/usr/bin/kmutil", ["showloaded"], capture: true).out
-        kext = out.contains(kextID)
-    }
+    let installed = FileManager.default.fileExists(atPath: daemonPath)
+    let kext = currentKextState(daemonInstalled: installed)
     let auto = readConfigAuto()
     say("TurboGuard \(version)")
     say("  CPU:        \(cpu.isEmpty ? "未知" : cpu)")
     say("  睿频状态:   \(kext == true ? "已禁用" : kext == false ? "开启" : "未知")")
     say("  自动禁用:   \(auto == true ? "开启" : auto == false ? "关闭" : "未知")")
-    let installed = FileManager.default.fileExists(atPath: daemonPath)
     say("  daemon:     \(installed ? "已安装" : "未安装")")
 }
 
@@ -201,13 +205,18 @@ func usage() {
       auto-disable on|off 开/关自动禁用（开机与唤醒）
 
     运维（需管理员权限）:
-      install             安装/修复 daemon + 菜单栏 App
+      install [--app 路径] 安装/修复 daemon + 菜单栏 App，可指定本地 TurboGuard.app
       upgrade             从 GitHub Release 升级到最新版
       uninstall           卸载整套（含 CLI 自身）
 
       help                显示本帮助
       version             显示版本号
     """)
+}
+
+// 先让安装流程完成回滚和临时目录清理，再以失败状态退出。
+func runMaintenance(_ operation: () throws -> Void) {
+    do { try operation() } catch { die(error.localizedDescription) }
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -220,9 +229,13 @@ case "auto-disable":
     guard args.count == 2, ["on", "off"].contains(args[1]) else { die("用法: turboguard auto-disable on|off") }
     cmdControl("set-auto \(args[1])")
 case "logs":     cmdLogs()
-case "install":  opInstall()
-case "upgrade":  opUpgrade()
-case "uninstall": opUninstall()
+case "install":
+    guard args.count == 1 || (args.count == 3 && args[1] == "--app") else {
+        die("用法: turboguard install [--app 路径/TurboGuard.app]")
+    }
+    runMaintenance { try opInstall(localApp: args.count == 3 ? args[2] : nil) }
+case "upgrade":  runMaintenance(opUpgrade)
+case "uninstall": runMaintenance(opUninstall)
 case "version":  say(version)
 case "help", "-h", "--help": usage()
 default:
