@@ -72,6 +72,10 @@ check("kextLoaded on") {
 check("kextLoaded off") {
     TurboCore.kextLoaded(fromState: "kext=off\n") == false
 }
+check("kextLoaded 查询失败或非法值返回 nil") {
+    TurboCore.kextLoaded(fromState: "kext=unknown\n") == nil &&
+    TurboCore.kextLoaded(fromState: "kext=invalid\n") == nil
+}
 check("kextLoaded 格式不对返回 nil") {
     TurboCore.kextLoaded(fromState: "bogus\n") == nil
 }

@@ -3,9 +3,14 @@ import AppKit
 import Darwin
 
 struct TurboState {
-    var kextLoaded = false
+    var kextLoaded: Bool?
     var autoDisable = true
     var cpu = ""
+
+    var indicator: (text: String, symbol: String) {
+        guard let kextLoaded else { return ("睿频状态未知", "questionmark.circle") }
+        return kextLoaded ? ("睿频已禁用", "bolt.slash.fill") : ("睿频开启", "bolt.fill")
+    }
 }
 
 @MainActor
@@ -20,6 +25,7 @@ final class TurboGuardService: ObservableObject {
 
     init() {
         ensureDirs()
+        state.cpu = Self.cpu()
         refresh()
         watchStateFile()
     }
@@ -50,33 +56,30 @@ final class TurboGuardService: ObservableObject {
             eventMask: [.write, .extend],
             queue: .main
         )
-        src.setEventHandler { [weak self] in
-            guard let self else { return }
-            Task { @MainActor in self.refresh() }
+        let readSnapshot: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.refresh() }
         }
+        // 初次读取和监听生效之间可能发生写入，尤其是等待 daemon 创建文件时。
+        src.setRegistrationHandler(handler: readSnapshot)
+        src.setEventHandler(handler: readSnapshot)
         src.resume()
         stateSource = src
     }
 
     func refresh() {
-        var s = TurboState()
-        // 状态来自 daemon 写出的 root state（它已用 kmutil 校验过 KEXT 是否生效）
-        // 只有首次启动、state 还没内容时才用 kmutil 兜底一次
-        if let kext = Self.readState() {
-            s.kextLoaded = kext
-        } else {
-            s.kextLoaded = Self.kextLoaded()
-        }
-        s.cpu = Self.cpu()
+        var s = state
+        s.kextLoaded = Self.readState()
         if let auto = Self.readConfig() {
             s.autoDisable = auto
         }
         state = s
     }
 
-    // 读 daemon 写出的权威状态；文件不存在或格式不对时返回 nil，让调用方兜底
+    // 文件尚未创建时才兜底，daemon 明确写出的 unknown 直接显示为未知。
     static func readState() -> Bool? {
-        guard let text = try? String(contentsOfFile: Constants.stateFile, encoding: .utf8) else { return nil }
+        guard let text = try? String(contentsOfFile: Constants.stateFile, encoding: .utf8) else {
+            return kextLoaded()
+        }
         return TurboCore.kextLoaded(fromState: text)
     }
 
@@ -93,15 +96,16 @@ final class TurboGuardService: ObservableObject {
     }
 
     // 仅首次兜底：免 root 的 kmutil showloaded，普通用户可读
-    static func kextLoaded() -> Bool {
+    static func kextLoaded() -> Bool? {
         let task = Process()
         task.launchPath = "/usr/bin/kmutil"
         task.arguments = ["showloaded"]
         let pipe = Pipe()
         task.standardOutput = pipe
-        try? task.run()
+        do { try task.run() } catch { return nil }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
+        guard task.terminationStatus == 0 else { return nil }
         let out = String(data: data, encoding: .utf8) ?? ""
         return out.contains(Constants.kextID)
     }

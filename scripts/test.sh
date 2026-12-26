@@ -61,8 +61,13 @@ mkdir -p "$TMP/bin" "$TMP/home/Library/Application Support/TurboGuard/ipc" "$TMP
 cat > "$TMP/bin/kmutil" <<MOCK
 #!/bin/zsh
 S="$TMP/tg-test-kext.state"
+echo "\$1" >> "$TMP/kmutil.calls"
+[[ -f "$TMP/fail-\$1" ]] && exit 71
 case "\$1" in
-  showloaded) [[ "\$(cat "\$S" 2>/dev/null)" == loaded ]] && echo "  223 0 x com.rugarciap.DisableTurboBoost (0.0.1)" ;;
+  showloaded)
+    if [[ "\$(cat "\$S")" == loaded ]]; then
+      echo "  223 0 x com.rugarciap.DisableTurboBoost (0.0.1)"
+    fi ;;
   load) echo loaded > "\$S" ;;
   unload) echo unloaded > "\$S" ;;
 esac
@@ -84,6 +89,7 @@ sed -e "s|__USER_HOME__|$TMP/home|g" \
     -e "s|ROOT_SUPPORT=\"/Library/Application Support/TurboGuard\"|ROOT_SUPPORT=\"$ROOT_SUPPORT\"|" \
     -e "s|BOOT_DELAY=120|BOOT_DELAY=99999|" \
     -e "s|CMD_INTERVAL=5|CMD_INTERVAL=1|" \
+    -e 's|/bin/sleep 1$|/bin/sleep 0.05|' \
     -e "s|/usr/bin/kmutil|$TMP/bin/kmutil|g" \
     -e "s|LOG=\"/var/log/turboguard.log\"|LOG=\"$TMP/run.log\"|" \
     -e "s|ERRLOG=\"/var/log/turboguard-error.log\"|ERRLOG=\"$TMP/err.log\"|" \
@@ -163,8 +169,56 @@ send_expect "status" "auto=0"
 printf 'AUTO_BOOT=1\nAUTO_WAKE=1\n' > "$ROOT_SUPPORT/config"
 send_expect "status" "auto=1"
 
-kill $DAEMON_PID 2>/dev/null || true
 if [[ -s "$TMP/err.log" ]]; then echo "错误日志非空:"; cat "$TMP/err.log"; fail "daemon 产生错误日志"; fi
 pass "命令通道、旧配置迁移、非法 id 与符号链接防护、旧格式语义全部正确"
+
+# 7) 查询失败与已卸载必须可区分，卸载未确认时不能宣称重载成功。
+: > "$TMP/kmutil.calls"
+/usr/bin/touch "$TMP/fail-showloaded"
+send_expect "enable" "ok=false"
+[[ "$(cat "$ROOT_IPC/state")" == "kext=unknown" ]] || fail "查询失败应写 unknown"
+[[ "$(cat "$TMP/kmutil.calls")" == "showloaded" ]] || fail "查询失败后不应操作 KEXT"
+/bin/rm "$TMP/fail-showloaded"
+/usr/bin/touch "$TMP/fail-unload"
+send_expect "disable" "ok=false"
+[[ "$(cat "$ROOT_IPC/state")" == "kext=on" ]] || fail "卸载失败时应保留实测状态"
+if /usr/bin/grep -qx load "$TMP/kmutil.calls"; then fail "卸载失败后不应继续加载"; fi
+/bin/rm "$TMP/fail-unload"
+
+# 8) 卸载成功、加载连续失败时仍应发布最终状态。外部变更可通过 status 刷新。
+/usr/bin/touch "$TMP/fail-load"
+send_expect "disable" "ok=false"
+[[ "$(/usr/bin/grep -cx load "$TMP/kmutil.calls")" == 6 ]] || fail "加载重试次数错误"
+[[ "$(cat "$ROOT_IPC/state")" == "kext=off" ]] || fail "重试耗尽后状态陈旧"
+/bin/rm "$TMP/fail-load"
+echo loaded > "$TMP/tg-test-kext.state"
+send_expect "status" "kext=on"
+[[ "$(cat "$ROOT_IPC/state")" == "kext=on" ]] || fail "主动查询未同步外部变化"
+kill $DAEMON_PID
+wait $DAEMON_PID 2>/dev/null || true
+pass "查询、卸载、加载失败和主动刷新时的状态正确"
+
+# 9) 先投递开关命令，确保在第一轮处理。下一轮 status 在开机检查之后执行。
+/usr/bin/sed 's/^BOOT_DELAY=99999$/BOOT_DELAY=1/' "$TMP/daemon.sh" > "$TMP/boot.sh"
+check_boot(){
+  local initial="$1" setting="$2" expected="$3"
+  printf 'AUTO_DISABLE=%s\n' "$initial" > "$ROOT_SUPPORT/config"
+  echo unloaded > "$TMP/tg-test-kext.state"
+  /bin/rm -f "$ROOT_IPC/result-900"
+  printf 'id=900\ncmd=set-auto %s\n' "$setting" > "$USER_IPC/cmd-900"
+  /bin/zsh "$TMP/boot.sh" &
+  DAEMON_PID=$!
+  for _ in {1..50}; do
+    [[ -f "$ROOT_IPC/result-900" ]] && break
+    /bin/sleep 0.1
+  done
+  [[ -f "$ROOT_IPC/result-900" ]] || fail "开机等待期开关命令超时"
+  send_expect "status" "$expected"
+  kill $DAEMON_PID
+  wait $DAEMON_PID 2>/dev/null || true
+}
+check_boot 1 off "kext=off auto=0"
+check_boot 0 on "kext=on auto=1"
+pass "开机时按等待结束时的开关决定是否重载"
 
 printf '\n所有测试通过 ✓\n'

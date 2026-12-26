@@ -32,10 +32,13 @@ enum TurboCore {
     }
 
     /// 从 state 文本判断 KEXT 是否已加载（即睿频是否被禁用）。
-    /// 格式不对返回 nil。
+    /// 查询失败或内容无效时返回 nil，只有明确的 off 才表示已卸载。
     static func kextLoaded(fromState text: String) -> Bool? {
-        guard let value = parseKV(text)["kext"] else { return nil }
-        return value == "on"
+        switch parseKV(text)["kext"] {
+        case "on": return true
+        case "off": return false
+        default: return nil
+        }
     }
 
     /// 从 result 文本解析回信：编号、是否成功、消息。
