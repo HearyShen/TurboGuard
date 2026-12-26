@@ -99,8 +99,16 @@ sed -e "s|__USER_HOME__|$TMP/home|g" \
     -e "s|/usr/bin/kmutil|$TMP/bin/kmutil|g" \
     -e "s|LOG=\"/var/log/turboguard.log\"|LOG=\"$TMP/run.log\"|" \
     -e "s|ERRLOG=\"/var/log/turboguard-error.log\"|ERRLOG=\"$TMP/err.log\"|" \
+    -e "s|LOG_MAX_LINES=500|LOG_MAX_LINES=8|" \
+    -e "s|LOG_TRIM_THRESHOLD=600|LOG_TRIM_THRESHOLD=10|" \
+    -e "s|LOG_MAX_BYTES=262144|LOG_MAX_BYTES=4096|" \
+    -e "s|ERRLOG_MAX_LINES=200|ERRLOG_MAX_LINES=4|" \
+    -e "s|ERRLOG_TRIM_THRESHOLD=240|ERRLOG_TRIM_THRESHOLD=6|" \
+    -e "s|ERRLOG_MAX_BYTES=131072|ERRLOG_MAX_BYTES=1024|" \
     Daemon/turboguard-daemon.sh > "$TMP/daemon.sh"
 chmod +x "$TMP/daemon.sh"
+# 预置启动时残留的裁剪临时文件，验证 daemon 启动会清理
+: > "$TMP/run.log.trim.999"
 "$TMP/daemon.sh" &
 DAEMON_PID=$!
 trap 'kill $DAEMON_PID 2>/dev/null || true; /bin/rm -rf "$TMP"' EXIT
@@ -110,6 +118,7 @@ for _ in {1..50}; do
   [[ -f "$ROOT_IPC/state" ]] && break
   sleep 0.1
 done
+[[ ! -e "$TMP/run.log.trim.999" ]] || fail "启动未清理残留的日志裁剪临时文件"
 
 COUNTER=1000
 SEND_OUT=""
@@ -178,6 +187,23 @@ send_expect "status" "auto=1"
 if [[ -s "$TMP/err.log" ]]; then echo "错误日志非空:"; cat "$TMP/err.log"; fail "daemon 产生错误日志"; fi
 pass "命令通道、旧配置迁移、非法 id 与符号链接防护、旧格式语义全部正确"
 
+# 6b) 日志自维护上限：写入前触发裁剪，行数回落、inode 保持不变、无临时文件残留
+for i in {1..40}; do echo "seed $i"; done >> "$TMP/run.log"
+LOG_INODE_BEFORE="$(/usr/bin/stat -f '%i' "$TMP/run.log")"
+send_expect "status" "kext=on auto=1"
+LOG_LINES_AFTER="$(/usr/bin/wc -l < "$TMP/run.log" | tr -d ' ')"
+(( LOG_LINES_AFTER <= 10 )) || fail "主日志未按行数上限裁剪: $LOG_LINES_AFTER"
+[[ "$(/usr/bin/stat -f '%i' "$TMP/run.log")" == "$LOG_INODE_BEFORE" ]] || fail "主日志裁剪改变了 inode"
+leftovers=( "$TMP"/run.log.trim*(N) )
+[[ ${#leftovers[@]} -eq 0 ]] || fail "主日志裁剪残留临时文件"
+# 字节兜底：超长行超过字节上限后裁剪
+/usr/bin/python3 -c "print('X' * 5000)" >> "$TMP/run.log"
+send_expect "status" "kext=on auto=1"
+LOG_BYTES_AFTER="$(/usr/bin/stat -f '%z' "$TMP/run.log")"
+(( LOG_BYTES_AFTER <= 4096 )) || fail "主日志未按字节上限裁剪: $LOG_BYTES_AFTER"
+[[ "$(/usr/bin/stat -f '%i' "$TMP/run.log")" == "$LOG_INODE_BEFORE" ]] || fail "字节裁剪改变了 inode"
+pass "日志超过阈值时原地裁剪，inode 不变且无临时文件残留"
+
 # 7) 查询失败与已卸载必须可区分，卸载未确认时不能宣称重载成功。
 : > "$TMP/kmutil.calls"
 /usr/bin/touch "$TMP/fail-showloaded"
@@ -200,6 +226,18 @@ send_expect "disable" "ok=false"
 echo loaded > "$TMP/tg-test-kext.state"
 send_expect "status" "kext=on"
 [[ "$(cat "$ROOT_IPC/state")" == "kext=on" ]] || fail "主动查询未同步外部变化"
+
+# 8b) 错误日志同样按上限原地裁剪
+for i in {1..20}; do echo "seed-err $i"; done >> "$TMP/err.log"
+ERR_INODE_BEFORE="$(/usr/bin/stat -f '%i' "$TMP/err.log")"
+/usr/bin/touch "$TMP/fail-showloaded"
+send_expect "status" "ok=false"
+/bin/rm -f "$TMP/fail-showloaded"
+ERR_LINES_AFTER="$(/usr/bin/wc -l < "$TMP/err.log" | tr -d ' ')"
+(( ERR_LINES_AFTER <= 7 )) || fail "错误日志未按行数上限裁剪: $ERR_LINES_AFTER"
+[[ "$(/usr/bin/stat -f '%i' "$TMP/err.log")" == "$ERR_INODE_BEFORE" ]] || fail "错误日志裁剪改变了 inode"
+leftovers=( "$TMP"/err.log.trim*(N) )
+[[ ${#leftovers[@]} -eq 0 ]] || fail "错误日志裁剪残留临时文件"
 kill $DAEMON_PID
 wait $DAEMON_PID 2>/dev/null || true
 pass "查询、卸载、加载失败和主动刷新时的状态正确"

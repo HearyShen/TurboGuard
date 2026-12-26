@@ -18,16 +18,30 @@ final class TurboGuardService: ObservableObject {
     @Published var state = TurboState()
     @Published var lastMessage = ""
     @Published var busy = false
+    @Published var availableUpdate: String?
 
     private var lastCommandID = 0
     private var stateSource: DispatchSourceFileSystemObject?
     private var stateFD: Int32 = -1
+    private var isCheckingUpdate = false
+
+    private static let lastCheckKey = "TurboGuard.lastUpdateCheckAt"
+    private static let latestVersionKey = "TurboGuard.latestKnownVersion"
+    private static let checkInterval: TimeInterval = 86_400
+
+    var updateMenuItemTitle: String {
+        if let version = availableUpdate { return "发现新版本 \(version)…" }
+        return "检查更新…"
+    }
 
     init() {
         ensureDirs()
         state.cpu = Self.cpu()
         refresh()
         watchStateFile()
+        loadCachedUpdate()
+        cleanupStaleUpgradeScripts()
+        Task { [weak self] in await self?.backgroundUpdateCheckIfDue() }
     }
 
     deinit {
@@ -167,5 +181,156 @@ final class TurboGuardService: ObservableObject {
 
     func openLog() {
         NSWorkspace.shared.open(URL(fileURLWithPath: Constants.logFile))
+    }
+
+    func openAbout() {
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: Constants.appName,
+            .applicationVersion: Constants.appVersion,
+            .version: ""
+        ])
+    }
+
+    // MARK: - 检查更新（只检查、提示、引导；升级仍由 CLI 在终端里完成）
+
+    private func loadCachedUpdate() {
+        guard let cached = UserDefaults.standard.string(forKey: Self.latestVersionKey) else { return }
+        availableUpdate = TurboCore.isRemoteNewer(cached, than: Constants.appVersion) ? cached : nil
+    }
+
+    // 启动时静默检查：每天最多一次，失败不打扰；不轮询、不常驻请求。
+    private func backgroundUpdateCheckIfDue() async {
+        let defaults = UserDefaults.standard
+        let now = Date().timeIntervalSince1970
+        let last = defaults.double(forKey: Self.lastCheckKey)
+        if last > 0 && now - last < Self.checkInterval { return }
+        defaults.set(now, forKey: Self.lastCheckKey)
+        guard let remote = await Self.fetchLatestVersion() else { return }
+        applyRemoteVersion(remote)
+    }
+
+    private func applyRemoteVersion(_ remote: String) {
+        UserDefaults.standard.set(remote, forKey: Self.latestVersionKey)
+        availableUpdate = TurboCore.isRemoteNewer(remote, than: Constants.appVersion) ? remote : nil
+    }
+
+    func checkForUpdates() async {
+        if let version = availableUpdate {
+            promptForUpdate(version: version)
+            return
+        }
+        guard !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        defer { isCheckingUpdate = false }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
+        guard let remote = await Self.fetchLatestVersion() else {
+            showAlert(title: "无法检查更新", message: "请检查网络连接后重试。")
+            return
+        }
+        applyRemoteVersion(remote)
+        if let version = availableUpdate {
+            promptForUpdate(version: version)
+        } else {
+            showAlert(title: "已是最新版本", message: "TurboGuard \(Constants.appVersion) 已是最新版本。")
+        }
+    }
+
+    private static func fetchLatestVersion() async -> String? {
+        guard let url = URL(string: Constants.latestVersionURL) else { return nil }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 10
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let (data, response) = try await session.data(from: url)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let text = String(data: data, encoding: .utf8) else { return nil }
+            let version = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil else { return nil }
+            return version
+        } catch {
+            return nil
+        }
+    }
+
+    private func promptForUpdate(version: String) {
+        let alert = NSAlert()
+        alert.messageText = "发现新版本 \(version)"
+        alert.informativeText = "当前版本 \(Constants.appVersion)。点击「立即升级」会打开终端运行 turboguard upgrade（需输入一次管理员密码），完成后自动打开新版。"
+        alert.addButton(withTitle: "立即升级")
+        alert.addButton(withTitle: "稍后")
+        alert.addButton(withTitle: "前往下载")
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            startTerminalUpgrade()
+        case .alertThirdButtonReturn:
+            if let url = URL(string: "\(Constants.releasesURL)/tag/v\(version)") {
+                NSWorkspace.shared.open(url)
+            }
+        default:
+            break
+        }
+    }
+
+    private func showAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "好")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
+    // 一键升级：生成一次性 .command 脚本交给 Terminal 执行已安装的 CLI upgrade，
+    // App 不接触 sudo/密码；脚本退出时自删，成功则重新打开新版 App。
+    private func startTerminalUpgrade() {
+        let scriptURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("turboguard-upgrade-\(UUID().uuidString).command")
+        let script = """
+        #!/bin/zsh
+        trap '/bin/rm -f -- "$0"' EXIT
+        if [[ ! -x \(Constants.cliPath) ]]; then
+          /bin/echo "未找到 \(Constants.cliPath)，请重新运行一键安装命令。"
+          /usr/bin/open "\(Constants.releasesURL)/latest"
+          read -k 1 "?按任意键关闭…"
+          exit 1
+        fi
+        /bin/echo "TurboGuard 升级中…（按提示输入管理员密码）"
+        \(Constants.cliPath) upgrade
+        rc=$?
+        if [[ $rc -eq 0 ]]; then
+          /usr/bin/open -a "/Applications/TurboGuard.app"
+        else
+          /bin/echo "升级未完成（退出码 $rc）。可在终端重试：turboguard upgrade"
+          read -k 1 "?按任意键关闭…"
+        fi
+        exit $rc
+        """
+        do {
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+        } catch {
+            showAlert(title: "无法启动升级", message: "创建升级脚本失败：\(error.localizedDescription)")
+            return
+        }
+        NSWorkspace.shared.open(scriptURL)
+    }
+
+    // 清理上次生成后未被终端删除（例如弹窗后直接退出）的一次性升级脚本
+    private func cleanupStaleUpgradeScripts() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: fm.temporaryDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-86_400)
+        for url in items where url.lastPathComponent.hasPrefix("turboguard-upgrade-") && url.pathExtension == "command" {
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if modified < cutoff { try? fm.removeItem(at: url) }
+        }
     }
 }

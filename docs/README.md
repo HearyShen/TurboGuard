@@ -44,7 +44,7 @@
 | 文档 | 内容 |
 |---|---|
 | [architecture.md](reference/architecture.md) | 架构分层、7 项设计决策、单一事实来源 |
-| [evolution.md](reference/evolution.md) | v1.0.0 → v1.1.11 七阶段演进 |
+| [evolution.md](reference/evolution.md) | v1.0.0 → v1.1.12 八阶段演进 |
 | [troubleshooting.md](reference/troubleshooting.md) | 环境/Swift/性能/CI/验证类踩坑 |
 | [testing.md](reference/testing.md) | 测试体系、真机核验清单、沙箱限制 |
 | [collaboration.md](reference/collaboration.md) | 协作节奏、分工边界、发版流程 |

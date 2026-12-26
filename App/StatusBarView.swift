@@ -52,6 +52,13 @@ struct StatusBarView: View {
             Divider()
 
             Button("查看日志…") { service.openLog() }
+            Button(service.updateMenuItemTitle) {
+                Task { await service.checkForUpdates() }
+            }
+            Button("关于 \(Constants.appName) \(Constants.appVersion)…") { service.openAbout() }
+
+            Divider()
+
             Button("从菜单栏退出") { NSApplication.shared.terminate(nil) }
         }
         .padding(.horizontal, 4)

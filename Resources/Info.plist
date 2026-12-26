@@ -12,5 +12,6 @@
     <key>CFBundleVersion</key><string>0.0.0</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
+    <key>NSHumanReadableCopyright</key><string>MIT License © 2026 Heary Shen</string>
 </dict>
 </plist>
