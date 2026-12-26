@@ -34,4 +34,6 @@ say "安装整套（CLI 会自行下载 App）"
 "$TMP/turboguard" install
 
 say "清理已完成，本机不保留任何源码目录"
-[ -d "$HOME/.local/share/TurboGuard" ] && echo "提示: 发现旧版残留目录 ~/.local/share/TurboGuard，可手动删除（不再使用）"
+if [[ -d "$HOME/.local/share/TurboGuard" ]]; then
+  echo "提示: 发现旧版残留目录 ~/.local/share/TurboGuard，可手动删除（不再使用）"
+fi

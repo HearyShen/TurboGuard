@@ -135,7 +135,7 @@ sudo powermetrics --samplers cpu_power -i 1000
 
 ### Q15：upgrade 为什么要先查版本？
 
-早期 upgrade 无条件下载重装，和 install 没区别。现在 Release 里放一个 `latest-version` 小文件，CLI 先比对：相同则提示"已是最新版本"直接返回，不提权、不下载。用文本资产而非 GitHub API，是因为 API 端点在该环境超时。
+CLI 先读取 Release 中的 `latest-version`。本地版本相同且 App 完整时直接返回。旧版升级如果只替换了 CLI，重试时会补装与 CLI 匹配的 App 和 daemon。升级到新版本时，临时目录中的新 CLI 先备齐同一版本的组件，等服务和 App 安装成功后再替换系统 CLI。
 
 ---
 

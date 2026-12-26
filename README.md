@@ -102,8 +102,10 @@ git clone https://github.com/HearyShen/TurboGuard.git
 cd TurboGuard
 ./scripts/check-paths.sh    # 静态检查：脚本里调用的系统工具路径都存在
 ./scripts/build.sh          # 编译并 ad-hoc 签名，产出 build/TurboGuard.app 与 build/turboguard
-./build/turboguard install  # CLI 自行安装整套（需 sudo 一次）
+./build/turboguard install --app ./build/TurboGuard.app  # 使用本次构建的 App（需 sudo 一次）
 ```
+
+指定 `--app` 时，安装器检查本地 App 和 CLI 版本是否一致。直接运行 `turboguard install` 会下载与 CLI 版本对应的发布包。
 
 </details>
 
@@ -123,7 +125,7 @@ turboguard help                     # 帮助
 运维命令（需管理员权限）：
 
 ```bash
-turboguard upgrade                  # 检查版本，有新版本才升级 CLI / daemon / App
+turboguard upgrade                  # 检查并更新整套组件，也可重试上次中断的升级
 turboguard uninstall                # 彻底卸载，含 CLI 自身，系统无残留
 ```
 
