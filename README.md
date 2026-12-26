@@ -214,7 +214,7 @@ CI（GitHub Actions）在每次 push 与 PR 时自动跑：编译 App 与 CLI、
 
 | 脚本 | 用途 |
 |---|---|
-| `scripts/build.sh` | 编译 App + CLI，生成内嵌资源 |
+| `scripts/build.sh` | 默认编译本机架构的 App 和 CLI。加 `--release` 生成 `build/release/` 下的 Intel 版本，校验架构及最低系统版本 |
 | `scripts/test.sh` | 本地跑全部检查与测试 |
 | `scripts/release.sh [版本]` | 编译并发布 Release 资产（维护者用） |
 | `scripts/make-icon.swift` | 重新生成 App 图标 |
