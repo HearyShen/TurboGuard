@@ -81,6 +81,10 @@ Swift `Process` 启动的**交互式 sudo** 拿不到 TTY 控制——密码明�
 - 1024 基准画布绘制后高质量降采样，边缘锐利
 - SF Symbol 着色必须用 `NSImage.SymbolConfiguration(paletteColors:)`；画到 CGContext 要用 `cgImage(forProposedRect:)` 而非 NSImage.draw（后者会触发 y 翻转）
 
+### 8. 日志：daemon 自维护上限
+
+不引入 newsyslog 配置或归档服务：daemon 在 `log()` / `err()` 写入前、启动时及每 30 分钟检查，超过阈值就原地裁剪到最近 N 行（主 500 行 / 256 KiB，错误 200 行 / 128 KiB）。`cat >` 原地回写保留 inode，launchd stdio fd 不失效；临时文件建在同目录并保证删除；日志随 uninstall 删除。
+
 ## 单一事实来源
 
 | 事项 | 来源 |

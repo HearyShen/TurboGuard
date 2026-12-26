@@ -31,6 +31,7 @@ Intel 睿频用功耗和发热换取有限的性能提升。在 MacBook 的轻�
 - **自动介入**：开机与唤醒后自动重载 KEXT，状态变化实时同步到图标
 - **CLI 同款能力**：`turboguard status / disable / enable / auto-disable / logs`
 - **轻量**：App 空闲零 CPU；daemon 常驻约 0.15% 单核；CLI 是短命进程，无常驻开销
+- **日志自管理**：daemon 写入前原地裁剪，主日志约保留最近 500 行 / 256 KiB、错误日志 200 行 / 128 KiB，无归档、无系统轮转配置
 - **一句话安装**：不需要 git、不需要 Xcode，本机不留源码目录
 - **权限隔离**：App 与 CLI 全程不提权，只有 root daemon 碰内核；daemon 只读用户投递的命令、只写 root 独有的运行目录，不跟随符号链接
 
@@ -131,7 +132,10 @@ turboguard uninstall                # 彻底卸载，含 CLI 自身，系统无�
 
 ### 菜单栏
 
-点开图标即可看状态、禁用 / 恢复睿频、切换自动禁用、查看日志、从菜单栏退出。
+点开图标即可看状态、禁用 / 恢复睿频、切换自动禁用、查看日志、检查更新、查看版本（关于 TurboGuard）、从菜单栏退出。
+
+- 「关于 TurboGuard <版本>…」弹出 macOS 原生 About 面板（名称、版本、版权）
+- 「检查更新…」：启动时静默检查一次（每天最多一次），发现新版本时菜单项变为「发现新版本 vX.Y.Z…」；点击「立即升级」会在终端运行 `turboguard upgrade`（输入一次管理员密码），完成后自动重新打开新版 App
 
 > 「从菜单栏退出」只关闭显示层，**不影响**后台 daemon 和睿频禁用状态。
 
@@ -193,8 +197,8 @@ GitHub Release 资产：
 | `/Library/Application Support/TurboGuard/config` | 自动禁用开关（`AUTO_DISABLE=1\|0`，兼容旧格式） |
 | `/Library/Application Support/TurboGuard/ipc/` | `state` 与 `result-<id>`（root 所有，用户只读） |
 | `~/Library/Application Support/TurboGuard/ipc/` | 用户投递的 `cmd-<id>`（daemon 取走即删） |
-| `/var/log/turboguard.log` | 运行日志 |
-| `/var/log/turboguard-error.log` | 错误日志 |
+| `/var/log/turboguard.log` | 运行日志（daemon 自维护，约最近 500 行 / 256 KiB 封顶） |
+| `/var/log/turboguard-error.log` | 错误日志（约最近 200 行 / 128 KiB 封顶） |
 
 </details>
 

@@ -29,9 +29,60 @@ CMD_INTERVAL=5
 MAX_LOAD_ATTEMPTS=6
 AUTO_DISABLE=1
 KEXT_STATE=unknown
+# 日志自维护上限：写入前超过触发阈值就原地裁剪，inode 不变（launchd stdio fd 不失效）
+LOG_MAX_LINES=500
+LOG_TRIM_THRESHOLD=600
+LOG_MAX_BYTES=262144
+ERRLOG_MAX_LINES=200
+ERRLOG_TRIM_THRESHOLD=240
+ERRLOG_MAX_BYTES=131072
 
-log(){ /bin/echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*" >> "$LOG"; }
-err(){ /bin/echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*" >> "$ERRLOG"; }
+# 把日志裁剪到最近 max_lines 行 / 不超过 max_bytes；先写同目录临时文件，再 cat 原地覆盖
+# 失败时放弃裁剪（日志问题不阻塞主流程），结束后一定删除临时文件
+trim_log(){
+  local f="$1" max_lines="$2" trigger="$3" max_bytes="$4"
+  [[ -f "$f" ]] || return 0
+  local lines bytes tmp="${f}.trim.$$" tmp2="${f}.trim2.$$"
+  lines="$(/usr/bin/wc -l < "$f" 2>/dev/null || true)"
+  bytes="$(/usr/bin/stat -f '%z' "$f" 2>/dev/null || true)"
+  lines="${lines//[^0-9]/}"
+  bytes="${bytes//[^0-9]/}"
+  [[ -n "$lines" ]] || lines=0
+  [[ -n "$bytes" ]] || bytes=0
+  (( lines > trigger || bytes > max_bytes )) || return 0
+  if ! /usr/bin/tail -n "$max_lines" "$f" > "$tmp" 2>/dev/null; then
+    /bin/rm -f "$tmp" 2>/dev/null || true
+    return 0
+  fi
+  local kept
+  kept="$(/usr/bin/stat -f '%z' "$tmp" 2>/dev/null || true)"
+  kept="${kept//[^0-9]/}"
+  [[ -n "$kept" ]] || kept=0
+  if (( kept > max_bytes )); then
+    /usr/bin/tail -c "$(( max_bytes / 2 ))" "$tmp" > "$tmp2" 2>/dev/null && /bin/mv -f "$tmp2" "$tmp"
+  fi
+  /bin/cat "$tmp" > "$f" 2>/dev/null || true
+  /bin/rm -f "$tmp" "$tmp2" 2>/dev/null || true
+  return 0
+}
+
+# 启动时清掉上次异常中断留下的裁剪临时文件并先修一遍已有超大日志
+cleanup_log_temps(){
+  /bin/rm -f "$LOG".trim.*(N) "$LOG".trim2.*(N) "$ERRLOG".trim.*(N) "$ERRLOG".trim2.*(N) 2>/dev/null || true
+}
+maintain_logs(){
+  trim_log "$LOG" "$LOG_MAX_LINES" "$LOG_TRIM_THRESHOLD" "$LOG_MAX_BYTES"
+  trim_log "$ERRLOG" "$ERRLOG_MAX_LINES" "$ERRLOG_TRIM_THRESHOLD" "$ERRLOG_MAX_BYTES"
+}
+
+log(){
+  trim_log "$LOG" "$LOG_MAX_LINES" "$LOG_TRIM_THRESHOLD" "$LOG_MAX_BYTES"
+  /bin/echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*" >> "$LOG"
+}
+err(){
+  trim_log "$ERRLOG" "$ERRLOG_MAX_LINES" "$ERRLOG_TRIM_THRESHOLD" "$ERRLOG_MAX_BYTES"
+  /bin/echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*" >> "$ERRLOG"
+}
 
 # 只有查询成功且列表中缺少目标扩展时，才能确认已卸载。
 read_kext(){
@@ -283,6 +334,8 @@ handle_commands(){
 }
 
 ensure_dirs
+cleanup_log_temps
+maintain_logs
 migrate_legacy_config
 read_config
 log "daemon started"
@@ -306,6 +359,8 @@ while true; do
   /bin/sleep "$CMD_INTERVAL"
   TICK=$((TICK + 1))
   (( TICK % 60 == 0 )) && purge_old_results
+  # 每 30 分钟兜底检查日志上限（覆盖 launchd stdio 等绕过 log()/err() 的写入）
+  (( TICK % 360 == 0 )) && maintain_logs
 
   if (( TICK == BOOT_TICKS )); then
     read_config

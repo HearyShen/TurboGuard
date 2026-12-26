@@ -2,6 +2,18 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。完整提交历史见 [Git log](https://github.com/HearyShen/TurboGuard/commits/main)。
 
+## [1.1.12] - 2026-12-26
+
+### Added
+- 菜单栏新增「关于 TurboGuard <版本>…」，打开 macOS 原生 About 面板（名称、版本、版权）；版本号读取 `Info.plist`（仍由 `VERSION` 注入），不在代码中重复硬编码
+- 菜单栏新增「检查更新…」：App 启动时静默检查一次（每天最多一次，失败不打扰），也可手动触发；发现新版本时菜单项显示「发现新版本 vX.Y.Z…」，弹窗提供「立即升级 / 稍后 / 前往下载」
+- 一键升级：App 生成一次性 `.command` 脚本交给终端执行 `turboguard upgrade`（只需输入一次管理员密码），成功后自动打开新版 App；脚本退出时自删，App 启动时清理过期残留
+- 菜单栏底部将「从菜单栏退出」单独分组
+
+### Fixed
+- 日志不再无限增长：daemon 写入前、启动时及每 30 分钟检查，超过阈值即原地裁剪；`turboguard.log` 保留最近约 500 行 / 256 KiB，`turboguard-error.log` 保留约 200 行 / 128 KiB
+- 裁剪用 `cat >` 原地回写保留 inode（launchd stdio fd 不失效），不产生归档文件，异常中断残留的临时文件会在下次启动清理
+
 ## [1.1.11] - 2026-12-26
 
 ### Fixed

@@ -73,6 +73,12 @@ install/upgrade/uninstall 卡在提权，连续四轮修复：
 - **发布门禁**：`--dry-run` 离线候选包 + 验签/架构/版本检查；`--publish` 核对验收记录、PR CI、main CI 后创建 tag/Release
 - **目标对齐**：发布产物显式 `x86_64` + `minos 13.0`，与 README 声明一致
 
+## 第八阶段：菜单体验与日志自管理（v1.1.12，12-26）
+
+- 菜单栏补全身份与更新入口：原生 About 面板（名称/版本/版权）、启动静默检查（每天最多一次）、发现新版后一键经终端 `turboguard upgrade` 升级并自动重开
+- 日志自维护：daemon 写入前原地裁剪到约 500 行 / 256 KiB（错误日志 200 行 / 128 KiB），保留 inode、无归档、无系统轮转配置
+- 坚持轻量：更新由 CLI 完成（App 不碰 sudo），日志由 daemon 自管
+
 ## 版本一览
 
 | 版本 | 关键内容 |
@@ -90,5 +96,6 @@ install/upgrade/uninstall 卡在提权，连续四轮修复：
 | v1.1.9 | IPC 安全加固 |
 | v1.1.10 | 菜单文案去重 |
 | v1.1.11 | 状态可信、安装事务化、发布门禁与 Intel/min-OS 对齐 |
+| v1.1.12 | About/检查更新/一键升级 + 日志自维护上限 |
 
 完整细节见 [CHANGELOG.md](../../CHANGELOG.md)。
