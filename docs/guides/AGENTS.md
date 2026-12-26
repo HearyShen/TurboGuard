@@ -60,13 +60,13 @@ turboguard CLI(控制)┘
 | 分发 | GitHub Release 三个资产 + `bootstrap.sh` 一句话安装 |
 | CI | GitHub Actions，`macos-latest` |
 
-关键构建命令：
+开发分支的完整本地验证入口
 
 ```bash
-./scripts/check-paths.sh   # 静态检查：脚本里的绝对路径都存在
-./scripts/build.sh         # 编译 App + CLI，生成内嵌资源
-./scripts/test.sh          # 全部检查与测试
+./scripts/release.sh --dry-run
 ```
+
+脚本依次构建、打包、运行 `test.sh`、解包验签并检查版本和 CLI。使用 `build/candidate/` 里的同一批文件做[真机验证](../reference/testing.md)。定位问题时也可以单独运行 `scripts/build.sh` 和 `scripts/test.sh`。
 
 `build.sh` 会做三件事：编译 App、把 daemon 脚本 + plist + 版本号 base64 注入 `CLI/Embedded.swift`、编译 CLI。**改了 VERSION 必须先 build 再 test**，否则一致性检查会拦（正确行为）。
 
@@ -104,8 +104,8 @@ Resources/           Info.plist + AppIcon.icns
 
 ## 6. 工作方式（协作约定）
 
-- **分支**：只有 `main`，受保护。改动走 feature 分支 → PR → CI + 1 审批（用户是审批人）→ 合并。
-- **发版**：改 VERSION + CHANGELOG → PR → 合并 → `git tag vX.Y.Z` → `./scripts/release.sh`。
+- **合入前**，在开发分支验证候选包。PR 写明实际测试的提交、环境和结果。真机项待测时保持 Draft，给出操作和预期，收到实测结果后再记录验收。更新提交后复测。PR CI 成功且取得审批后合入 `main`。
+- **正式发布**按[贡献指南](../../CONTRIBUTING.md#发布)执行。维护者等 main CI 通过后使用 `--publish`，由脚本核对验收记录和代码并创建 tag。发布后验证公开下载和升级。
 - **设计对齐**：架构级改动先给方案（含权衡），用户拍板再实施。
 - **证据导向**：结论要有实测或代码依据；区分"机制证据"和"效果证据"（见 [concepts.md](concepts.md) 关于睿频验证的问答）。
 

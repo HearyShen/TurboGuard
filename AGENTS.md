@@ -15,4 +15,6 @@
 4. 不引入新的常驻轮询；状态变化用文件写事件通知
 5. 沙箱禁止 sudo、无 TTY：提权链路无法亲自验证，结论标注"需用户真机测"，不要假装通过
 
+在开发分支运行 `./scripts/release.sh --dry-run`，用本地候选包验证受影响场景。待真机验证时保留 Draft PR，列明待测步骤。完成验收、CI 和审批后再合入。正式 tag 由[发布脚本](CONTRIBUTING.md#发布)在准出检查通过后创建。
+
 详细约束与背景见 [docs/guides/AGENTS.md](docs/guides/AGENTS.md)。
