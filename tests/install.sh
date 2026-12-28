@@ -99,6 +99,17 @@ expect_failure(){
   fi
 }
 
+# 兼容旧日志已经截断的 UTF-8 首字节，后续完整行应可读。
+/bin/mkdir -p "$trial/log"
+printf '\200\n最新一行\n' > "$trial/log/turboguard.log"
+"$trial/cli-1" logs | /usr/bin/grep -q "最新一行"
+: > "$trial/log/turboguard.log"
+"$trial/cli-1" logs | /usr/bin/grep -q "日志为空"
+/bin/rm "$trial/log/turboguard.log"
+/bin/mkdir "$trial/log/turboguard.log"
+expect_failure "读取日志失败" "$trial/cli-1" logs
+/bin/rmdir "$trial/log/turboguard.log"
+
 /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.0.0' "$app/Contents/Info.plist"
 "$trial/cli-1" install --app "$app" >/dev/null
 [[ -x "$cli" && -x "$trial/usr/local/sbin/turboguard-daemon" && -d "$installed" && -f "$trial/running" ]]

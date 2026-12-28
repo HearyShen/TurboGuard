@@ -57,7 +57,7 @@ func run(_ path: String, _ args: [String], capture: Bool = false) -> (code: Int3
         do { try p.run() } catch { return (-1, "\(error)") }
         p.waitUntilExit()
     }
-    return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
 }
 
 // 提权密码：ensureRoot 读一次，后续所有 sudo 命令通过 -S 复用，避免依赖 TTY 凭证缓存
@@ -184,8 +184,13 @@ func cmdControl(_ cmd: String) {
 }
 
 func cmdLogs() {
-    guard FileManager.default.fileExists(atPath: logFile) else { die("日志文件不存在，daemon 可能未安装") }
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: logFile, isDirectory: &isDirectory) else {
+        die("日志文件不存在，daemon 可能未安装")
+    }
+    guard !isDirectory.boolValue else { die("读取日志失败: \(logFile) 是目录") }
     let r = run("/usr/bin/tail", ["-n", "40", logFile], capture: true)
+    guard r.code == 0 else { die("读取日志失败: \(r.out)") }
     say(r.out.isEmpty ? "(日志为空)" : r.out)
 }
 
