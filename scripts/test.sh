@@ -47,7 +47,11 @@ PY
 pass "daemon 模板、plist、版本号与源文件一致"
 
 # 与发版使用相同的编译入口，在 Apple Silicon runner 上也校验 Intel 产物。
+old_resource="build/release/TurboGuard.app/Contents/Resources/retired-test-resource"
+/bin/mkdir -p "${old_resource:h}"
+/usr/bin/touch "$old_resource"
 ./scripts/build.sh --release
+[[ ! -e "$old_resource" ]] || fail "发布包混入上次构建的资源"
 /usr/bin/codesign --verify --deep --strict build/release/TurboGuard.app
 /usr/bin/codesign --verify --strict build/release/turboguard
 pass "Intel 发布包的架构、最低系统版本和签名正确"
