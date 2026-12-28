@@ -11,6 +11,8 @@ for file in main.swift ops.swift; do
   /usr/bin/sed \
     -e "s|NSHomeDirectory()|\"$trial/user\"|g" \
     -e "s|NSTemporaryDirectory()|\"$trial/tmp/\"|g" \
+    -e "s|home + \"/Library/|\"$trial/user/Library/|g" \
+    -e 's|send("status", timeout: 15)|send("status", timeout: 2)|' \
     -e "s|\"/Library/|\"$trial/Library/|g" \
     -e "s|\"/Applications/|\"$trial/Applications/|g" \
     -e "s|\"/usr/local/|\"$trial/usr/local/|g" \
@@ -35,13 +37,19 @@ shift 3
 case "$1" in
   /bin/launchctl)
     case "$2" in
-      print) [[ "$3" == system/com.local.turboguard && -f "$base/running" ]] ;;
+      print)
+        [[ ! -e "$base/fail-query" ]] || exit 1
+        [[ "$3" == system/com.local.turboguard && -f "$base/registered" ]] || exit 113 ;;
       bootout)
+        [[ ! -e "$base/fail-stop" ]] || exit 1
+        [[ ! -e "$base/still-loaded" ]] || exit 0
         /usr/bin/touch "$base/stopped"
-        /bin/rm -f "$base/running" ;;
+        /bin/rm -f "$base/running" "$base/registered" ;;
       bootstrap)
-        if [[ -e "$base/fail-service" ]] && ! /usr/bin/grep -qx old "$base/usr/local/sbin/turboguard-daemon"; then
-          exit 1
+        /usr/bin/touch "$base/registered"
+        if ! /usr/bin/grep -qx old "$base/usr/local/sbin/turboguard-daemon"; then
+          [[ ! -e "$base/fail-service" ]] || exit 1
+          [[ ! -e "$base/fail-probe" ]] || exit 0
         fi
         /usr/bin/touch "$base/running" ;;
     esac ;;
@@ -56,6 +64,9 @@ case "$1" in
     for item in "$@"; do
       [[ "$item" == -* || "$item" == "$base"/* ]] || exit 2
     done
+    if [[ "$utility" == /bin/rm && "$argv[-1]" == "$base/usr/local/bin/turboguard" && -f "$base/fail-remove" ]]; then
+      exit 1
+    fi
     "$utility" "$@" ;;
   /usr/sbin/chown|/bin/chmod|/usr/bin/touch) exit 0 ;;
   *) exit 2 ;;
@@ -82,6 +93,26 @@ FETCH
 app="$trial/source/TurboGuard.app"
 cli="$trial/usr/local/bin/turboguard"
 installed="$trial/Applications/TurboGuard.app"
+support="$trial/Library/Application Support/TurboGuard"
+requests="$trial/user/Library/Application Support/TurboGuard/ipc"
+# 分开模拟已向 launchd 注册和能够处理命令。只有运行中的进程返回匹配的回执。
+respond_to_status(){
+  local request id
+  while [[ -d "$trial" ]]; do
+    if [[ -f "$trial/running" ]]; then
+      for request in "$requests"/cmd-*(N); do
+        /usr/bin/grep -qx 'cmd=status' "$request" || continue
+        id="${request##*cmd-}"
+        /bin/rm -f "$request"
+        printf 'id=%s\nok=false\nmessage=kext=unknown auto=1\n' "$id" > "$support/ipc/result-$id"
+      done
+    fi
+    /bin/sleep 0.05
+  done
+}
+respond_to_status &
+responder=$!
+trap 'kill "$responder" 2>/dev/null || true; wait "$responder" 2>/dev/null || true; /bin/rm -rf "$trial"' EXIT
 /bin/cp Resources/Info.plist "$app/Contents/Info.plist"
 /bin/cp /usr/bin/true "$app/Contents/MacOS/TurboGuard"
 for major in 1 2; do
@@ -121,10 +152,13 @@ expect_failure "App 版本" "$trial/cli-2" install --app "$app"
 /usr/bin/tar -czf "$trial/app.tar.gz" -C "$trial/source" TurboGuard.app
 /usr/bin/touch "$installed/old"
 echo old > "$trial/usr/local/sbin/turboguard-daemon"
-for failure in fail-fetch fail-service fail-cli; do
+for failure in fail-fetch fail-service fail-probe fail-cli; do
   /bin/rm -f "$trial/stopped"
   /usr/bin/touch "$trial/$failure"
   expect_failure "升级失败" "$cli" upgrade
+  if [[ "$failure" == fail-probe ]]; then
+    /usr/bin/grep -q "新服务未响应" "$trial/result"
+  fi
   if [[ "$failure" == fail-fetch ]]; then
     [[ ! -e "$trial/stopped" ]]
   else
@@ -142,6 +176,11 @@ done
 /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.0.0' "$installed/Contents/Info.plist"
 "$cli" upgrade >/dev/null
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed/Contents/Info.plist")" == 2.0.0 ]]
+for missing in "$trial/usr/local/sbin/turboguard-daemon" "$trial/Library/LaunchDaemons/com.local.turboguard.plist" "$trial/running"; do
+  /bin/rm "$missing"
+  "$cli" upgrade >/dev/null
+  [[ -f "$missing" && -f "$trial/running" ]]
+done
 /bin/rm -f "$trial/stopped"
 "$cli" upgrade >/dev/null
 [[ ! -e "$trial/stopped" ]]
@@ -156,3 +195,25 @@ done
   scripts/bootstrap.sh > "$trial/boot.sh"
 if /usr/bin/grep -Eq 'sudo -v|/usr/bin/curl' "$trial/boot.sh"; then exit 1; fi
 /bin/zsh "$trial/boot.sh" >/dev/null
+
+# 卸载仅在确认服务已停止后清理。查询或停服失败时保留安装，部分删除后仍可重试。
+/usr/bin/python3 - "$support" "$cli" <<'PY'
+import fcntl, os, subprocess, sys
+lock = os.open(sys.argv[1], os.O_RDONLY)
+fcntl.flock(lock, fcntl.LOCK_EX)
+result = subprocess.run([sys.argv[2], 'uninstall'], capture_output=True, text=True)
+assert result.returncode != 0 and "另一个安装或卸载" in result.stderr
+PY
+for failure in fail-query fail-stop still-loaded; do
+  /usr/bin/touch "$trial/$failure"
+  if "$cli" uninstall > "$trial/result" 2>&1; then exit 1; fi
+  [[ -f "$trial/running" && -x "$cli" && -d "$installed" && -f "$support/config" ]]
+  [[ -x "$trial/usr/local/sbin/turboguard-daemon" && -f "$trial/Library/LaunchDaemons/com.local.turboguard.plist" ]]
+  /bin/rm "$trial/$failure"
+done
+/usr/bin/touch "$trial/fail-remove"
+expect_failure "管理员命令失败" "$cli" uninstall
+[[ ! -e "$trial/registered" && -x "$cli" ]]
+/bin/rm "$trial/fail-remove"
+"$cli" uninstall >/dev/null
+[[ ! -e "$cli" && ! -e "$installed" && ! -e "$support" ]]
