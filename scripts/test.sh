@@ -196,9 +196,15 @@ LOG_LINES_AFTER="$(/usr/bin/wc -l < "$TMP/run.log" | tr -d ' ')"
 [[ "$(/usr/bin/stat -f '%i' "$TMP/run.log")" == "$LOG_INODE_BEFORE" ]] || fail "主日志裁剪改变了 inode"
 leftovers=( "$TMP"/run.log.trim*(N) )
 [[ ${#leftovers[@]} -eq 0 ]] || fail "主日志裁剪残留临时文件"
-# 字节兜底：超长行超过字节上限后裁剪
-/usr/bin/python3 -c "print('X' * 5000)" >> "$TMP/run.log"
+# 2048 字节的后缀从中文字符中间开始，裁剪后仍应能完整解码。
+/usr/bin/python3 -c "print('测' * 2000)" >> "$TMP/run.log"
 send_expect "status" "kext=on auto=1"
+/usr/bin/python3 - "$TMP/run.log" <<'PY'
+from pathlib import Path
+import sys
+lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+assert lines[0].endswith("测") and "status" in lines[-1]
+PY
 LOG_BYTES_AFTER="$(/usr/bin/stat -f '%z' "$TMP/run.log")"
 (( LOG_BYTES_AFTER <= 4096 )) || fail "主日志未按字节上限裁剪: $LOG_BYTES_AFTER"
 [[ "$(/usr/bin/stat -f '%i' "$TMP/run.log")" == "$LOG_INODE_BEFORE" ]] || fail "字节裁剪改变了 inode"
@@ -242,21 +248,38 @@ kill $DAEMON_PID
 wait $DAEMON_PID 2>/dev/null || true
 pass "查询、卸载、加载失败和主动刷新时的状态正确"
 
-# 9) 先投递开关命令，确保在第一轮处理。下一轮 status 在开机检查之后执行。
+# 保留一个有效但写入失败的配置，命令回执与重新读取的结果必须一致。
+/usr/bin/sed 's|/bin/mv -f "$tmp" "$CONFIG"|/usr/bin/false|' "$TMP/daemon.sh" > "$TMP/save-failure.sh"
+echo "AUTO_DISABLE=1" > "$ROOT_SUPPORT/config"
+/bin/zsh "$TMP/save-failure.sh" &
+DAEMON_PID=$!
+send_expect "set-auto off" "ok=false"
+[[ "$SEND_OUT" == *"配置保存失败"* ]] || fail "配置写入失败时缺少错误提示"
+send_expect "status" "auto=1"
+[[ "$(<"$ROOT_SUPPORT/config")" == "AUTO_DISABLE=1" ]] || fail "写入失败破坏了旧配置"
+leftovers=( "$ROOT_SUPPORT"/config.*(N) )
+(( ${#leftovers[@]} == 0 )) || fail "配置写入失败留下临时文件"
+kill $DAEMON_PID
+wait $DAEMON_PID 2>/dev/null || true
+pass "保存失败时保留原配置并返回错误"
+
+# 9) 先投递开关命令，开机检查完成后再查询状态。
 /usr/bin/sed 's/^BOOT_DELAY=99999$/BOOT_DELAY=1/' "$TMP/daemon.sh" > "$TMP/boot.sh"
 check_boot(){
   local initial="$1" setting="$2" expected="$3"
   printf 'AUTO_DISABLE=%s\n' "$initial" > "$ROOT_SUPPORT/config"
   echo unloaded > "$TMP/tg-test-kext.state"
+  : > "$TMP/run.log"
   /bin/rm -f "$ROOT_IPC/result-900"
   printf 'id=900\ncmd=set-auto %s\n' "$setting" > "$USER_IPC/cmd-900"
   /bin/zsh "$TMP/boot.sh" &
   DAEMON_PID=$!
   for _ in {1..50}; do
-    [[ -f "$ROOT_IPC/result-900" ]] && break
+    /usr/bin/grep -qE 'skip boot reload|KEXT loaded' "$TMP/run.log" && break
     /bin/sleep 0.1
   done
   [[ -f "$ROOT_IPC/result-900" ]] || fail "开机等待期开关命令超时"
+  /usr/bin/grep -qE 'skip boot reload|KEXT loaded' "$TMP/run.log" || fail "等待开机检查超时"
   send_expect "status" "$expected"
   kill $DAEMON_PID
   wait $DAEMON_PID 2>/dev/null || true
@@ -264,5 +287,30 @@ check_boot(){
 check_boot 1 off "kext=off auto=0"
 check_boot 0 on "kext=on auto=1"
 pass "开机时按等待结束时的开关决定是否重载"
+
+# 只执行到期的这一轮，在 sleep 的位置投递命令，避免依赖机器速度。
+/usr/bin/sed -e 's/^while true; do$/for tick in 1; do/' \
+  -e 's|^  /bin/sleep "\$CMD_INTERVAL"$|  /bin/mv "$request" "$USER_IPC/cmd-901"|' \
+  "$TMP/boot.sh" > "$TMP/deadline.sh"
+/usr/bin/grep -q '^for tick in 1; do$' "$TMP/deadline.sh" || fail "未能限制测试循环"
+/usr/bin/sed -e 's/^BOOT_DELAY=1$/BOOT_DELAY=99999/' \
+  -e 's/^PENDING_WAKE=0$/PENDING_WAKE=1/' -e 's/^WAKE_FIRE=0$/WAKE_FIRE=1/' \
+  "$TMP/deadline.sh" > "$TMP/wake.sh"
+for timer in boot wake; do
+  script="$TMP/deadline.sh"
+  [[ "$timer" == wake ]] && script="$TMP/wake.sh"
+  for setting in off on; do
+    initial=0
+    [[ "$setting" == off ]] && initial=1
+    echo "AUTO_DISABLE=$initial" > "$ROOT_SUPPORT/config"
+    echo unloaded > "$TMP/tg-test-kext.state"
+    /bin/rm -f "$ROOT_IPC/result-901"
+    printf 'id=901\ncmd=set-auto %s\n' "$setting" > "$TMP/request"
+    request="$TMP/request" /bin/zsh "$script"
+    /usr/bin/grep -qx 'ok=true' "$ROOT_IPC/result-901" || fail "$timer 未处理末轮命令"
+    [[ "$(<"$ROOT_IPC/state")" == "kext=$setting" ]] || fail "$timer 到期前切换 $setting 未生效"
+  done
+done
+pass "开机和唤醒最后一轮的开关命令在自动重载前生效"
 
 printf '\n所有测试通过 ✓\n'
