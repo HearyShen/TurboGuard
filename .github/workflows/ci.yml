@@ -14,7 +14,8 @@ jobs:
   test:
     name: Build and test on macOS
     runs-on: macos-latest
-    timeout-minutes: 15
+    # 完整回归（单测 + install/release 回归 + mock daemon + Intel 交叉构建）在 runner 上约需 15–20 分钟
+    timeout-minutes: 25
 
     steps:
       - name: Checkout

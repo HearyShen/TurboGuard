@@ -40,6 +40,7 @@ ERRLOG_MAX_BYTES=131072
 # 把日志裁剪到最近 max_lines 行 / 不超过 max_bytes；先写同目录临时文件，再 cat 原地覆盖
 # 失败时放弃裁剪（日志问题不阻塞主流程），结束后一定删除临时文件
 trim_log(){
+  setopt localoptions pipefail
   local f="$1" max_lines="$2" trigger="$3" max_bytes="$4"
   [[ -f "$f" ]] || return 0
   local lines bytes tmp="${f}.trim.$$" tmp2="${f}.trim2.$$"
@@ -59,9 +60,15 @@ trim_log(){
   kept="${kept//[^0-9]/}"
   [[ -n "$kept" ]] || kept=0
   if (( kept > max_bytes )); then
-    /usr/bin/tail -c "$(( max_bytes / 2 ))" "$tmp" > "$tmp2" 2>/dev/null && /bin/mv -f "$tmp2" "$tmp"
+    # 按字节取后缀可能切到 UTF-8 字符中间，跳过开头的续字节。
+    if ! /usr/bin/tail -c "$(( max_bytes / 2 ))" "$tmp" | LC_ALL=C /usr/bin/sed $'1s/^[\x80-\xbf]*//' > "$tmp2"; then
+      /bin/rm -f "$tmp" "$tmp2"
+      return 0
+    fi
+    /bin/cat "$tmp2" > "$f" 2>/dev/null || true
+  else
+    /bin/cat "$tmp" > "$f" 2>/dev/null || true
   fi
-  /bin/cat "$tmp" > "$f" 2>/dev/null || true
   /bin/rm -f "$tmp" "$tmp2" 2>/dev/null || true
   return 0
 }
@@ -125,8 +132,19 @@ read_config(){
 }
 
 write_config(){
-  /usr/bin/printf 'AUTO_DISABLE=%s\n' "$AUTO_DISABLE" > "$CONFIG"
-  /bin/chmod 0644 "$CONFIG" 2>/dev/null || true
+  local value="$1" tmp
+  # 先在配置同目录写完再替换，失败时保留上次的有效配置。
+  if [[ -e "$CONFIG" && ( ! -f "$CONFIG" || ! -w "$CONFIG" ) ]]; then
+    return 1
+  fi
+  tmp="$(/usr/bin/mktemp "$CONFIG.XXXXXX")" || return 1
+  if /usr/bin/printf 'AUTO_DISABLE=%s\n' "$value" > "$tmp" &&
+     /bin/chmod 0644 "$tmp" && /bin/mv -f "$tmp" "$CONFIG"; then
+    AUTO_DISABLE="$value"
+    return 0
+  fi
+  /bin/rm -f "$tmp"
+  return 1
 }
 
 # 旧版把 config 放在用户目录；升级后首次启动时迁移到 root 目录。
@@ -153,8 +171,11 @@ migrate_legacy_config(){
   else
     [[ "$old_boot" == "1" && "$old_wake" == "1" ]] && AUTO_DISABLE=1 || AUTO_DISABLE=0
   fi
-  write_config
-  log "migrated legacy config -> $CONFIG (AUTO_DISABLE=$AUTO_DISABLE)"
+  if write_config "$AUTO_DISABLE"; then
+    log "migrated legacy config -> $CONFIG (AUTO_DISABLE=$AUTO_DISABLE)"
+  else
+    err "failed to migrate legacy config to $CONFIG"
+  fi
 }
 
 # 通告 KEXT 状态给菜单栏 App：原地覆盖写（保留 inode，App 的 DispatchSource 监听才持续有效）
@@ -309,15 +330,17 @@ process_cmd_file(){
         off) val=0 ;;
         *)   val="" ;;
       esac
-      if [[ -n "$val" ]]; then
-        AUTO_DISABLE="$val"
-        write_config
+      if [[ -z "$val" ]]; then
+        ok=false
+        msg="参数错误: $arg（应为 on|off）"
+      elif write_config "$val"; then
         # 触发 state 写事件，让菜单栏 App 刷新并重新读取 config 同步开关显示
         refresh_state
         msg="自动禁用=$([[ "$AUTO_DISABLE" == 1 ]] && echo 开 || echo 关)"
       else
         ok=false
-        msg="参数错误: $arg（应为 on|off）"
+        msg="自动禁用配置保存失败"
+        err "failed to save $CONFIG"
       fi
       ;;
     *) ok=false; msg="未知命令: $cmd" ;;
@@ -354,14 +377,16 @@ TICK=0
 PENDING_WAKE=0
 WAKE_FIRE=0
 
+handle_commands
 while true; do
-  handle_commands
   /bin/sleep "$CMD_INTERVAL"
   TICK=$((TICK + 1))
   (( TICK % 60 == 0 )) && purge_old_results
   # 每 30 分钟兜底检查日志上限（覆盖 launchd stdio 等绕过 log()/err() 的写入）
   (( TICK % 360 == 0 )) && maintain_logs
 
+  # 先处理本轮等待期间到达的开关命令，再决定是否执行到期的重载。
+  handle_commands
   if (( TICK == BOOT_TICKS )); then
     read_config
     if [[ "$AUTO_DISABLE" == "1" ]]; then

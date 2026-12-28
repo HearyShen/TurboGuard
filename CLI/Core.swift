@@ -55,17 +55,26 @@ enum TurboCore {
         "id=\(id)\ncmd=\(cmd)\n"
     }
 
-    /// 远端版本号是否比本地新（按数字逐段比较，容忍前导 v）。
-    /// 远端为空或非法时视为不更新，避免把本地较新的版本「升级」成旧版。
-    static func isRemoteNewer(_ remote: String, than local: String) -> Bool {
-        func parts(_ s: String) -> [Int] {
-            s.trimmingCharacters(in: .whitespacesAndNewlines)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-                .split(separator: ".")
-                .map { Int($0) ?? 0 }
+    private static func parseVersion(_ text: String) -> (value: String, parts: [Int])? {
+        var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.first == "v" || value.first == "V" { value.removeFirst() }
+        var parts: [Int] = []
+        for part in value.split(separator: ".", omittingEmptySubsequences: false) {
+            guard part.allSatisfy(\.isNumber), let number = Int(part) else { return nil }
+            parts.append(number)
         }
-        let r = parts(remote)
-        let l = parts(local)
+        return (value, parts)
+    }
+
+    /// Release 资产和菜单确认的版本使用完整的三段版本号。
+    static func releaseVersion(_ text: String) -> String? {
+        guard let parsed = parseVersion(text), parsed.parts.count == 3 else { return nil }
+        return parsed.value
+    }
+
+    /// 逐段比较，兼容旧的短版本号。
+    static func isRemoteNewer(_ remote: String, than local: String) -> Bool {
+        guard let r = parseVersion(remote)?.parts, let l = parseVersion(local)?.parts else { return false }
         let n = max(r.count, l.count)
         for i in 0..<n {
             let rv = i < r.count ? r[i] : 0

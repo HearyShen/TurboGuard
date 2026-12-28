@@ -16,6 +16,8 @@ CONTENTS="$APP/Contents/MacOS"
 CLI_BIN="$TG_BUILD/turboguard"
 
 echo "==> 编译 SwiftUI App"
+# 签名前重建本次目标的 bundle，避免把上一次构建中已删除的资源一起打包。
+/bin/rm -rf "$APP"
 mkdir -p "$CONTENTS" "$APP/Contents/Resources"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"

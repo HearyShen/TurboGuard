@@ -57,7 +57,7 @@ func run(_ path: String, _ args: [String], capture: Bool = false) -> (code: Int3
         do { try p.run() } catch { return (-1, "\(error)") }
         p.waitUntilExit()
     }
-    return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
 }
 
 // 提权密码：ensureRoot 读一次，后续所有 sudo 命令通过 -S 复用，避免依赖 TTY 凭证缓存
@@ -184,8 +184,13 @@ func cmdControl(_ cmd: String) {
 }
 
 func cmdLogs() {
-    guard FileManager.default.fileExists(atPath: logFile) else { die("日志文件不存在，daemon 可能未安装") }
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: logFile, isDirectory: &isDirectory) else {
+        die("日志文件不存在，daemon 可能未安装")
+    }
+    guard !isDirectory.boolValue else { die("读取日志失败: \(logFile) 是目录") }
     let r = run("/usr/bin/tail", ["-n", "40", logFile], capture: true)
+    guard r.code == 0 else { die("读取日志失败: \(r.out)") }
     say(r.out.isEmpty ? "(日志为空)" : r.out)
 }
 
@@ -206,7 +211,7 @@ func usage() {
 
     运维（需管理员权限）:
       install [--app 路径] 安装/修复 daemon + 菜单栏 App，可指定本地 TurboGuard.app
-      upgrade             从 GitHub Release 升级到最新版
+      upgrade [--expect-version X.Y.Z] 升级到最新版，可核对菜单已确认的版本
       uninstall           卸载整套（含 CLI 自身）
 
       help                显示本帮助
@@ -234,7 +239,14 @@ case "install":
         die("用法: turboguard install [--app 路径/TurboGuard.app]")
     }
     runMaintenance { try opInstall(localApp: args.count == 3 ? args[2] : nil) }
-case "upgrade":  runMaintenance(opUpgrade)
+case "upgrade":
+    if args.count == 1 {
+        runMaintenance { try opUpgrade() }
+    } else if args.count == 3, args[1] == "--expect-version", let expected = TurboCore.releaseVersion(args[2]) {
+        runMaintenance { try opUpgrade(expectedVersion: expected) }
+    } else {
+        die("用法: turboguard upgrade [--expect-version X.Y.Z]")
+    }
 case "uninstall": runMaintenance(opUninstall)
 case "version":  say(version)
 case "help", "-h", "--help": usage()

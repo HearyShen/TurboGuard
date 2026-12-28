@@ -11,6 +11,8 @@ for file in main.swift ops.swift; do
   /usr/bin/sed \
     -e "s|NSHomeDirectory()|\"$trial/user\"|g" \
     -e "s|NSTemporaryDirectory()|\"$trial/tmp/\"|g" \
+    -e "s|home + \"/Library/|\"$trial/user/Library/|g" \
+    -e 's|send("status", timeout: 15)|send("status", timeout: 2)|' \
     -e "s|\"/Library/|\"$trial/Library/|g" \
     -e "s|\"/Applications/|\"$trial/Applications/|g" \
     -e "s|\"/usr/local/|\"$trial/usr/local/|g" \
@@ -35,13 +37,19 @@ shift 3
 case "$1" in
   /bin/launchctl)
     case "$2" in
-      print) [[ "$3" == system/com.local.turboguard && -f "$base/running" ]] ;;
+      print)
+        [[ ! -e "$base/fail-query" ]] || exit 1
+        [[ "$3" == system/com.local.turboguard && -f "$base/registered" ]] || exit 113 ;;
       bootout)
+        [[ ! -e "$base/fail-stop" ]] || exit 1
+        [[ ! -e "$base/still-loaded" ]] || exit 0
         /usr/bin/touch "$base/stopped"
-        /bin/rm -f "$base/running" ;;
+        /bin/rm -f "$base/running" "$base/registered" ;;
       bootstrap)
-        if [[ -e "$base/fail-service" ]] && ! /usr/bin/grep -qx old "$base/usr/local/sbin/turboguard-daemon"; then
-          exit 1
+        /usr/bin/touch "$base/registered"
+        if ! /usr/bin/grep -qx old "$base/usr/local/sbin/turboguard-daemon"; then
+          [[ ! -e "$base/fail-service" ]] || exit 1
+          [[ ! -e "$base/fail-probe" ]] || exit 0
         fi
         /usr/bin/touch "$base/running" ;;
     esac ;;
@@ -56,6 +64,9 @@ case "$1" in
     for item in "$@"; do
       [[ "$item" == -* || "$item" == "$base"/* ]] || exit 2
     done
+    if [[ "$utility" == /bin/rm && "$argv[-1]" == "$base/usr/local/bin/turboguard" && -f "$base/fail-remove" ]]; then
+      exit 1
+    fi
     "$utility" "$@" ;;
   /usr/sbin/chown|/bin/chmod|/usr/bin/touch) exit 0 ;;
   *) exit 2 ;;
@@ -69,8 +80,20 @@ base="${0:A:h}"
 out="$argv[-1]"
 [[ "$out" == "$base"/* ]] || exit 2
 case "$argv[-3]" in
-  */latest/download/latest-version) echo 2.0.0 > "$out" ;;
-  */download/v2.0.0/turboguard|*/latest/download/turboguard) /bin/cp "$base/cli-2" "$out" ;;
+  */latest/download/latest-version)
+    if [[ -f "$base/http-error" ]]; then
+      /bin/cat "$base/http-error"
+    else
+      printf 200
+      /bin/cp "$base/version" "$out"
+    fi ;;
+  */download/v2.0.0/turboguard|*/latest/download/turboguard)
+    /usr/bin/touch "$base/downloaded"
+    if [[ -f "$base/wrong-version" ]]; then
+      /bin/cp "$base/cli-1" "$out"
+    else
+      /bin/cp "$base/cli-2" "$out"
+    fi ;;
   */download/v2.0.0/TurboGuard.app.tar.gz)
     [[ -e "$base/fail-fetch" ]] && exit 28
     /bin/cp "$base/app.tar.gz" "$out" ;;
@@ -82,6 +105,26 @@ FETCH
 app="$trial/source/TurboGuard.app"
 cli="$trial/usr/local/bin/turboguard"
 installed="$trial/Applications/TurboGuard.app"
+support="$trial/Library/Application Support/TurboGuard"
+requests="$trial/user/Library/Application Support/TurboGuard/ipc"
+# 分开模拟已向 launchd 注册和能够处理命令。只有运行中的进程返回匹配的回执。
+respond_to_status(){
+  local request id
+  while [[ -d "$trial" ]]; do
+    if [[ -f "$trial/running" ]]; then
+      for request in "$requests"/cmd-*(N); do
+        /usr/bin/grep -qx 'cmd=status' "$request" || continue
+        id="${request##*cmd-}"
+        /bin/rm -f "$request"
+        printf 'id=%s\nok=false\nmessage=kext=unknown auto=1\n' "$id" > "$support/ipc/result-$id"
+      done
+    fi
+    /bin/sleep 0.05
+  done
+}
+respond_to_status &
+responder=$!
+trap 'kill "$responder" 2>/dev/null || true; wait "$responder" 2>/dev/null || true; /bin/rm -rf "$trial"' EXIT
 /bin/cp Resources/Info.plist "$app/Contents/Info.plist"
 /bin/cp /usr/bin/true "$app/Contents/MacOS/TurboGuard"
 for major in 1 2; do
@@ -99,21 +142,54 @@ expect_failure(){
   fi
 }
 
+# 兼容旧日志已经截断的 UTF-8 首字节，后续完整行应可读。
+/bin/mkdir -p "$trial/log"
+printf '\200\n最新一行\n' > "$trial/log/turboguard.log"
+"$trial/cli-1" logs | /usr/bin/grep -q "最新一行"
+: > "$trial/log/turboguard.log"
+"$trial/cli-1" logs | /usr/bin/grep -q "日志为空"
+/bin/rm "$trial/log/turboguard.log"
+/bin/mkdir "$trial/log/turboguard.log"
+expect_failure "读取日志失败" "$trial/cli-1" logs
+/bin/rmdir "$trial/log/turboguard.log"
+
 /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.0.0' "$app/Contents/Info.plist"
 "$trial/cli-1" install --app "$app" >/dev/null
 [[ -x "$cli" && -x "$trial/usr/local/sbin/turboguard-daemon" && -d "$installed" && -f "$trial/running" ]]
 expect_failure "App 版本" "$trial/cli-2" install --app "$app"
 [[ ! -e "$trial/stopped" ]]
 
+# 远端版本必须有效且与菜单确认的目标一致，失败时保留原安装。
+for marker in "" unavailable 2..0; do
+  echo "$marker" > "$trial/version"
+  expect_failure "无法解析 latest-version" "$cli" upgrade
+done
+printf 503 > "$trial/http-error"
+expect_failure "无法获取最新版本" "$cli" upgrade
+printf 404 > "$trial/http-error"
+expect_failure "无法获取最新版本" "$cli" upgrade --expect-version 2.0.0
+/bin/rm "$trial/http-error"
+echo "v2.0.0" > "$trial/version"
+expect_failure "用法" "$cli" upgrade --expect-version invalid
+expect_failure "重新检查更新" "$cli" upgrade --expect-version 1.9.0
+[[ ! -e "$trial/downloaded" && ! -e "$trial/stopped" ]]
+/usr/bin/touch "$trial/wrong-version"
+expect_failure "下载的 CLI 版本校验失败" "$cli" upgrade --expect-version 2.0.0
+[[ -e "$trial/downloaded" && ! -e "$trial/stopped" ]]
+/bin/rm "$trial/wrong-version"
+
 # 准备 2.0.0。给旧安装加标记，确认失败后恢复的确实是原文件。
 /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 2.0.0' "$app/Contents/Info.plist"
 /usr/bin/tar -czf "$trial/app.tar.gz" -C "$trial/source" TurboGuard.app
 /usr/bin/touch "$installed/old"
 echo old > "$trial/usr/local/sbin/turboguard-daemon"
-for failure in fail-fetch fail-service fail-cli; do
+for failure in fail-fetch fail-service fail-probe fail-cli; do
   /bin/rm -f "$trial/stopped"
   /usr/bin/touch "$trial/$failure"
   expect_failure "升级失败" "$cli" upgrade
+  if [[ "$failure" == fail-probe ]]; then
+    /usr/bin/grep -q "新服务未响应" "$trial/result"
+  fi
   if [[ "$failure" == fail-fetch ]]; then
     [[ ! -e "$trial/stopped" ]]
   else
@@ -123,7 +199,7 @@ for failure in fail-fetch fail-service fail-cli; do
   [[ "$(/bin/cat "$trial/usr/local/sbin/turboguard-daemon")" == old ]]
   /bin/rm "$trial/$failure"
 done
-"$cli" upgrade >/dev/null
+"$cli" upgrade --expect-version 2.0.0 >/dev/null
 [[ "$("$cli" version)" == 2.0.0 && -f "$trial/running" && ! -f "$installed/old" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed/Contents/Info.plist")" == 2.0.0 ]]
 
@@ -131,9 +207,21 @@ done
 /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.0.0' "$installed/Contents/Info.plist"
 "$cli" upgrade >/dev/null
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed/Contents/Info.plist")" == 2.0.0 ]]
+for missing in "$trial/usr/local/sbin/turboguard-daemon" "$trial/Library/LaunchDaemons/com.local.turboguard.plist" "$trial/running"; do
+  /bin/rm "$missing"
+  "$cli" upgrade >/dev/null
+  [[ -f "$missing" && -f "$trial/running" ]]
+done
 /bin/rm -f "$trial/stopped"
 "$cli" upgrade >/dev/null
 [[ ! -e "$trial/stopped" ]]
+
+# 旧版缺少版本文件时，无目标版本的升级仍可检查下载的 CLI。
+/bin/rm -f "$trial/downloaded"
+printf 404 > "$trial/http-error"
+"$cli" upgrade >/dev/null
+[[ -e "$trial/downloaded" && ! -e "$trial/stopped" ]]
+/bin/rm "$trial/http-error"
 
 # 一键安装在没有旧源码目录时也应成功退出。
 /usr/bin/sed \
@@ -145,3 +233,25 @@ done
   scripts/bootstrap.sh > "$trial/boot.sh"
 if /usr/bin/grep -Eq 'sudo -v|/usr/bin/curl' "$trial/boot.sh"; then exit 1; fi
 /bin/zsh "$trial/boot.sh" >/dev/null
+
+# 卸载仅在确认服务已停止后清理。查询或停服失败时保留安装，部分删除后仍可重试。
+/usr/bin/python3 - "$support" "$cli" <<'PY'
+import fcntl, os, subprocess, sys
+lock = os.open(sys.argv[1], os.O_RDONLY)
+fcntl.flock(lock, fcntl.LOCK_EX)
+result = subprocess.run([sys.argv[2], 'uninstall'], capture_output=True, text=True)
+assert result.returncode != 0 and "另一个安装或卸载" in result.stderr
+PY
+for failure in fail-query fail-stop still-loaded; do
+  /usr/bin/touch "$trial/$failure"
+  if "$cli" uninstall > "$trial/result" 2>&1; then exit 1; fi
+  [[ -f "$trial/running" && -x "$cli" && -d "$installed" && -f "$support/config" ]]
+  [[ -x "$trial/usr/local/sbin/turboguard-daemon" && -f "$trial/Library/LaunchDaemons/com.local.turboguard.plist" ]]
+  /bin/rm "$trial/$failure"
+done
+/usr/bin/touch "$trial/fail-remove"
+expect_failure "管理员命令失败" "$cli" uninstall
+[[ ! -e "$trial/registered" && -x "$cli" ]]
+/bin/rm "$trial/fail-remove"
+"$cli" uninstall >/dev/null
+[[ ! -e "$cli" && ! -e "$installed" && ! -e "$support" ]]

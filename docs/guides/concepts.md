@@ -135,7 +135,7 @@ sudo powermetrics --samplers cpu_power -i 1000
 
 ### Q15：upgrade 为什么要先查版本？
 
-CLI 先读取 Release 中的 `latest-version`。本地版本相同且 App 完整时直接返回。旧版升级如果只替换了 CLI，重试时会补装与 CLI 匹配的 App 和 daemon。升级到新版本时，临时目录中的新 CLI 先备齐同一版本的组件，等服务和 App 安装成功后再替换系统 CLI。
+CLI 先读取 Release 中的 `latest-version`。系统 CLI 已是最新时，检查 App、daemon、plist 和本次状态请求的回执。安装不完整或服务无响应时，重试安装同版本组件。升级时，临时目录中的新 CLI 先备齐文件，确认新服务能应答且 App 安装成功后再替换系统 CLI。
 
 ---
 
