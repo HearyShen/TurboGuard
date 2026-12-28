@@ -80,8 +80,20 @@ base="${0:A:h}"
 out="$argv[-1]"
 [[ "$out" == "$base"/* ]] || exit 2
 case "$argv[-3]" in
-  */latest/download/latest-version) echo 2.0.0 > "$out" ;;
-  */download/v2.0.0/turboguard|*/latest/download/turboguard) /bin/cp "$base/cli-2" "$out" ;;
+  */latest/download/latest-version)
+    if [[ -f "$base/http-error" ]]; then
+      /bin/cat "$base/http-error"
+    else
+      printf 200
+      /bin/cp "$base/version" "$out"
+    fi ;;
+  */download/v2.0.0/turboguard|*/latest/download/turboguard)
+    /usr/bin/touch "$base/downloaded"
+    if [[ -f "$base/wrong-version" ]]; then
+      /bin/cp "$base/cli-1" "$out"
+    else
+      /bin/cp "$base/cli-2" "$out"
+    fi ;;
   */download/v2.0.0/TurboGuard.app.tar.gz)
     [[ -e "$base/fail-fetch" ]] && exit 28
     /bin/cp "$base/app.tar.gz" "$out" ;;
@@ -147,6 +159,25 @@ expect_failure "读取日志失败" "$trial/cli-1" logs
 expect_failure "App 版本" "$trial/cli-2" install --app "$app"
 [[ ! -e "$trial/stopped" ]]
 
+# 远端版本必须有效且与菜单确认的目标一致，失败时保留原安装。
+for marker in "" unavailable 2..0; do
+  echo "$marker" > "$trial/version"
+  expect_failure "无法解析 latest-version" "$cli" upgrade
+done
+printf 503 > "$trial/http-error"
+expect_failure "无法获取最新版本" "$cli" upgrade
+printf 404 > "$trial/http-error"
+expect_failure "无法获取最新版本" "$cli" upgrade --expect-version 2.0.0
+/bin/rm "$trial/http-error"
+echo "v2.0.0" > "$trial/version"
+expect_failure "用法" "$cli" upgrade --expect-version invalid
+expect_failure "重新检查更新" "$cli" upgrade --expect-version 1.9.0
+[[ ! -e "$trial/downloaded" && ! -e "$trial/stopped" ]]
+/usr/bin/touch "$trial/wrong-version"
+expect_failure "下载的 CLI 版本校验失败" "$cli" upgrade --expect-version 2.0.0
+[[ -e "$trial/downloaded" && ! -e "$trial/stopped" ]]
+/bin/rm "$trial/wrong-version"
+
 # 准备 2.0.0。给旧安装加标记，确认失败后恢复的确实是原文件。
 /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 2.0.0' "$app/Contents/Info.plist"
 /usr/bin/tar -czf "$trial/app.tar.gz" -C "$trial/source" TurboGuard.app
@@ -168,7 +199,7 @@ for failure in fail-fetch fail-service fail-probe fail-cli; do
   [[ "$(/bin/cat "$trial/usr/local/sbin/turboguard-daemon")" == old ]]
   /bin/rm "$trial/$failure"
 done
-"$cli" upgrade >/dev/null
+"$cli" upgrade --expect-version 2.0.0 >/dev/null
 [[ "$("$cli" version)" == 2.0.0 && -f "$trial/running" && ! -f "$installed/old" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed/Contents/Info.plist")" == 2.0.0 ]]
 
@@ -184,6 +215,13 @@ done
 /bin/rm -f "$trial/stopped"
 "$cli" upgrade >/dev/null
 [[ ! -e "$trial/stopped" ]]
+
+# 旧版缺少版本文件时，无目标版本的升级仍可检查下载的 CLI。
+/bin/rm -f "$trial/downloaded"
+printf 404 > "$trial/http-error"
+"$cli" upgrade >/dev/null
+[[ -e "$trial/downloaded" && ! -e "$trial/stopped" ]]
+/bin/rm "$trial/http-error"
 
 # 一键安装在没有旧源码目录时也应成功退出。
 /usr/bin/sed \

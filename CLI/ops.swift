@@ -284,30 +284,37 @@ func opInstall(localApp: String? = nil) throws {
     """)
 }
 
-func opUpgrade() throws {
+func opUpgrade(expectedVersion: String? = nil) throws {
     // 先检查是否已是最新（不提权、不下载大文件）——只有一行文本文件
     step("检查更新（当前版本 \(version)）")
     let tmpCheck = NSTemporaryDirectory() + "tg-ver-\(UUID().uuidString)"
     defer { try? FileManager.default.removeItem(atPath: tmpCheck) }
     var requestedVersion: String?
-    let check = run("/usr/bin/curl", ["-fsSL", "--max-time", "15", latestVersionURL, "-o", tmpCheck])
-    if check.code == 0 {
-        let latest = (try? String(contentsOfFile: tmpCheck, encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !latest.isEmpty && latest == version {
+    let check = run("/usr/bin/curl", ["-sSL", "--max-time", "15", "--write-out", "%{http_code}",
+                                     latestVersionURL, "-o", tmpCheck], capture: true)
+    if check.code == 0 && check.out == "200" {
+        guard let text = try? String(contentsOfFile: tmpCheck, encoding: .utf8),
+              let latest = TurboCore.releaseVersion(text) else {
+            throw InstallError("无法解析 latest-version，请稍后重试")
+        }
+        if let expectedVersion, latest != expectedVersion {
+            throw InstallError("最新版本已变为 \(latest)，请在菜单中重新检查更新")
+        }
+        if latest == version {
             // 旧版 upgrade 先覆盖系统 CLI，下载中断后 App 可能仍是上一版。
             return try checkCurrentInstallation()
         }
         if !TurboCore.isRemoteNewer(latest, than: version) {
-            // 远端不高于本地（含拿不到有效版本号）：不降级、不重装
             say("本地版本 \(version) 不低于远端 \(latest)，跳过升级")
             return
         }
-        requestedVersion = latest.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+        requestedVersion = latest
         say("发现新版本 \(latest)，开始升级")
+    } else if check.code == 0 && check.out == "404" && expectedVersion == nil {
+        // 兼容尚未提供 latest-version 的旧 Release，下载后仍需核对 CLI 版本。
+        say("旧版 Release 缺少版本文件，继续检查 CLI")
     } else {
-        // 拿不到版本信息时不阻塞升级，继续走完整流程（老 Release 没有该文件）
-        say("无法获取版本信息，继续升级")
+        throw InstallError("无法获取最新版本，请稍后重试")
     }
 
     let tmpDir = NSTemporaryDirectory() + "tg-upgrade-\(UUID().uuidString)"
@@ -320,8 +327,7 @@ func opUpgrade() throws {
     guard isMachO else { throw InstallError("下载到的 CLI 格式有误，升级中止") }
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: newCLI)
     let candidate = run(newCLI, ["version"], capture: true)
-    let downloaded = candidate.out.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard candidate.code == 0, !downloaded.isEmpty,
+    guard candidate.code == 0, let downloaded = TurboCore.releaseVersion(candidate.out),
           requestedVersion == nil || requestedVersion == downloaded else {
         throw InstallError("下载的 CLI 版本校验失败，请重试")
     }

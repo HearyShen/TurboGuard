@@ -24,6 +24,7 @@ final class TurboGuardService: ObservableObject {
     private var stateSource: DispatchSourceFileSystemObject?
     private var stateFD: Int32 = -1
     private var isCheckingUpdate = false
+    private var backgroundCheck: Task<Void, Never>?
 
     private static let lastCheckKey = "TurboGuard.lastUpdateCheckAt"
     private static let latestVersionKey = "TurboGuard.latestKnownVersion"
@@ -41,7 +42,7 @@ final class TurboGuardService: ObservableObject {
         watchStateFile()
         loadCachedUpdate()
         cleanupStaleUpgradeScripts()
-        Task { [weak self] in await self?.backgroundUpdateCheckIfDue() }
+        backgroundCheck = Task { [weak self] in await self?.backgroundUpdateCheckIfDue() }
     }
 
     deinit {
@@ -195,7 +196,8 @@ final class TurboGuardService: ObservableObject {
     // MARK: - 检查更新（只检查、提示、引导；升级仍由 CLI 在终端里完成）
 
     private func loadCachedUpdate() {
-        guard let cached = UserDefaults.standard.string(forKey: Self.latestVersionKey) else { return }
+        guard let text = UserDefaults.standard.string(forKey: Self.latestVersionKey),
+              let cached = TurboCore.releaseVersion(text) else { return }
         availableUpdate = TurboCore.isRemoteNewer(cached, than: Constants.appVersion) ? cached : nil
     }
 
@@ -206,7 +208,7 @@ final class TurboGuardService: ObservableObject {
         let last = defaults.double(forKey: Self.lastCheckKey)
         if last > 0 && now - last < Self.checkInterval { return }
         defaults.set(now, forKey: Self.lastCheckKey)
-        guard let remote = await Self.fetchLatestVersion() else { return }
+        guard let remote = await Self.fetchLatestVersion(), !Task.isCancelled else { return }
         applyRemoteVersion(remote)
     }
 
@@ -216,11 +218,9 @@ final class TurboGuardService: ObservableObject {
     }
 
     func checkForUpdates() async {
-        if let version = availableUpdate {
-            promptForUpdate(version: version)
-            return
-        }
         guard !isCheckingUpdate else { return }
+        // 缓存只用于菜单标题。手动请求优先，忽略仍在途的启动请求。
+        backgroundCheck?.cancel()
         isCheckingUpdate = true
         defer { isCheckingUpdate = false }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
@@ -248,9 +248,7 @@ final class TurboGuardService: ObservableObject {
             let (data, response) = try await session.data(from: url)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let text = String(data: data, encoding: .utf8) else { return nil }
-            let version = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil else { return nil }
-            return version
+            return TurboCore.releaseVersion(text)
         } catch {
             return nil
         }
@@ -266,7 +264,7 @@ final class TurboGuardService: ObservableObject {
         NSApp.activate(ignoringOtherApps: true)
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            startTerminalUpgrade()
+            startTerminalUpgrade(version: version)
         case .alertThirdButtonReturn:
             if let url = URL(string: "\(Constants.releasesURL)/tag/v\(version)") {
                 NSWorkspace.shared.open(url)
@@ -287,26 +285,27 @@ final class TurboGuardService: ObservableObject {
 
     // 一键升级：生成一次性 .command 脚本交给 Terminal 执行已安装的 CLI upgrade，
     // App 不接触 sudo/密码；脚本退出时自删，成功则重新打开新版 App。
-    private func startTerminalUpgrade() {
+    private func startTerminalUpgrade(version: String) {
         let scriptURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("turboguard-upgrade-\(UUID().uuidString).command")
         let script = """
         #!/bin/zsh
         trap '/bin/rm -f -- "$0"' EXIT
-        if [[ ! -x \(Constants.cliPath) ]]; then
-          /bin/echo "未找到 \(Constants.cliPath)，请重新运行一键安装命令。"
-          /usr/bin/open "\(Constants.releasesURL)/latest"
+        if [[ ! -x \(Constants.cliPath) ]] || ! \(Constants.cliPath) help | /usr/bin/grep -q -- '--expect-version'; then
+          /bin/echo "请从发布页下载已确认的版本，当前 CLI 无法核对目标版本。"
+          /usr/bin/open "\(Constants.releasesURL)/tag/v\(version)"
           read -k 1 "?按任意键关闭…"
           exit 1
         fi
         /bin/echo "TurboGuard 升级中…（按提示输入管理员密码）"
-        \(Constants.cliPath) upgrade
+        \(Constants.cliPath) upgrade --expect-version "\(version)"
         rc=$?
-        if [[ $rc -eq 0 ]]; then
+        if [[ $rc -eq 0 && "$(\(Constants.cliPath) version)" == "\(version)" ]]; then
           /usr/bin/open -a "/Applications/TurboGuard.app"
         else
-          /bin/echo "升级未完成（退出码 $rc）。可在终端重试：turboguard upgrade"
+          /bin/echo "未能确认已安装 \(version)，请重新检查更新。"
           read -k 1 "?按任意键关闭…"
+          exit 1
         fi
         exit $rc
         """
