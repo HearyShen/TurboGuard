@@ -108,6 +108,20 @@ check("makeCommand 带参数命令") {
     TurboCore.makeCommand(id: 3, cmd: "set-auto off") == "id=3\ncmd=set-auto off\n"
 }
 
+// Release 资产与用户在菜单中确认的版本都必须完整且可比较。
+check("releaseVersion 兼容前缀及行尾空白") {
+    TurboCore.releaseVersion(" v1.2.3\r\n") == "1.2.3"
+}
+check("releaseVersion 拒绝缺段、多段、非数字、负数和溢出") {
+    ["", " ", "unavailable", "1.2", "1..2", "1.2.", "1.2.3.4", "vV1.2.3",
+     "1.2.3v", "1.2.-3", "+1.2.3", "1.2.3\n4", "1.2.99999999999999999999"].allSatisfy {
+        TurboCore.releaseVersion($0) == nil
+    }
+}
+check("isRemoteNewer 远端格式错误时拒绝升级") {
+    !TurboCore.isRemoteNewer("2.error.0", than: "1.1.8")
+}
+
 // isRemoteNewer —— 版本比较（upgrade 不降级）
 check("isRemoteNewer 1.2.0 > 1.1.8") {
     TurboCore.isRemoteNewer("1.2.0", than: "1.1.8")
