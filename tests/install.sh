@@ -20,11 +20,12 @@ for file in main.swift ops.swift; do
     -e "s|\"/var/log/|\"$trial/log/|g" \
     -e "s|\"/usr/bin/sudo\"|\"$trial/admin\"|g" \
     -e "s|\"/usr/bin/curl\"|\"$trial/fetch\"|g" \
-    -e 's|"/usr/bin/pkill"|"/usr/bin/false"|g' \
+    -e "s|\"/usr/bin/pkill\"|\"$trial/stop-app\"|g" \
+    -e "s|\"/usr/bin/pgrep\"|\"$trial/check-app\"|g" \
     -e 's|"/usr/bin/open"|"/usr/bin/false"|g' \
     "CLI/$file" > "$trial/$file"
 done
-if /usr/bin/grep -Eq '"/(usr/bin/(sudo|curl|pkill|open)"|Applications/|Library/|usr/local/)' "$trial"/*.swift; then
+if /usr/bin/grep -Eq '"/(usr/bin/(sudo|curl|pkill|pgrep|open)"|Applications/|Library/|usr/local/)' "$trial"/*.swift; then
   echo "测试副本的系统路径未完全重定向" >&2
   exit 1
 fi
@@ -40,16 +41,31 @@ case "$1" in
   /bin/launchctl)
     case "$2" in
       print)
+        if [[ -e "$base/post-fail" && -e "$base/stopped" ]]; then
+          /bin/rm "$base/post-fail"
+          exit 1
+        fi
+        if [[ -e "$base/lag" && -e "$base/stopped" ]]; then
+          if (( $(<"$base/lag") > 0 )); then
+            echo $(( $(<"$base/lag") - 1 )) > "$base/lag"
+            exit 0
+          fi
+        fi
         [[ ! -e "$base/fail-query" ]] || exit 1
         [[ "$3" == system/com.local.turboguard && -f "$base/registered" ]] || exit 113 ;;
       bootout)
+        if [[ -e "$base/reject-rollback" ]] && ! /usr/bin/grep -qx old "$base/usr/local/sbin/turboguard-daemon"; then
+          exit 1
+        fi
         [[ ! -e "$base/fail-stop" ]] || exit 1
         [[ ! -e "$base/still-loaded" ]] || exit 0
         /usr/bin/touch "$base/stopped"
         /bin/rm -f "$base/running" "$base/registered" ;;
       bootstrap)
         /usr/bin/touch "$base/registered"
-        if ! /usr/bin/grep -qx old "$base/usr/local/sbin/turboguard-daemon"; then
+        if /usr/bin/grep -qx old "$base/usr/local/sbin/turboguard-daemon"; then
+          [[ ! -e "$base/old-unresponsive" ]] || exit 0
+        else
           [[ ! -e "$base/fail-service" ]] || exit 1
           [[ ! -e "$base/fail-probe" ]] || exit 0
         fi
@@ -57,12 +73,21 @@ case "$1" in
     esac ;;
   /usr/bin/install)
     [[ "$argv[-1]" == "$base"/* ]] || exit 2
+    if [[ -e "$base/pause-cli" && "$argv[-1]" == "$base/usr/local/bin/turboguard" ]]; then
+      /usr/bin/touch "$base/switching"
+      for _ in {1..200}; do
+        [[ -e "$base/pause-cli" ]] || break
+        /bin/sleep 0.05
+      done
+      exit 1
+    fi
     if [[ -e "$base/fail-cli" && "$argv[-1]" == "$base/usr/local/bin/turboguard" ]]; then exit 1; fi
     shift
     /usr/bin/install -U "$@" ;;
-  /bin/mkdir|/bin/mv|/bin/rm)
+  /bin/mkdir|/bin/mv|/bin/rm|/bin/rmdir)
     utility="$1"
     shift
+    if [[ "$utility" == /bin/rm && "$argv[-1]" == *.backup-* && -f "$base/keep-backups" ]]; then exit 1; fi
     for item in "$@"; do
       [[ "$item" == -* || "$item" == "$base"/* ]] || exit 2
     done
@@ -77,6 +102,17 @@ case "$1" in
   *) exit 2 ;;
 esac
 ADMIN
+
+/bin/cat > "$trial/stop-app" <<'STOP'
+#!/bin/zsh
+base="${0:A:h}"
+echo "$base/Applications/TurboGuard.app/Contents/MacOS/TurboGuard" | /usr/bin/grep -Eq -- "$2" || exit 2
+if echo "$base/build/TurboGuard.app/Contents/MacOS/TurboGuard" | /usr/bin/grep -Eq -- "$2"; then exit 2; fi
+[[ ! -e "$base/fail-app" ]] || exit 2
+exit 1
+STOP
+printf '#!/bin/zsh\n[[ -e "$0:h/still-running" ]]\n' > "$trial/check-app"
+/bin/chmod +x "$trial/stop-app" "$trial/check-app"
 
 /bin/cat > "$trial/fetch" <<'FETCH'
 #!/bin/zsh
@@ -235,6 +271,13 @@ expect_failure "架构或签名" "$cli" install --app "$trial/Broken.app"
 /usr/bin/tar -czf "$trial/app.tar.gz" -C "$trial/source" TurboGuard.app
 /usr/bin/touch "$installed/old"
 echo old > "$trial/usr/local/sbin/turboguard-daemon"
+for failure in post-fail lag; do
+  /bin/rm -f "$trial/stopped"
+  echo 8 > "$trial/$failure"
+  expect_failure "升级失败" "$cli" upgrade
+  [[ -e "$trial/stopped" && -e "$trial/running" && -e "$trial/registered" && -e "$installed/old" ]]
+  /bin/rm -f "$trial/$failure"
+done
 for failure in fail-fetch fail-service fail-probe fail-cli; do
   /bin/rm -f "$trial/stopped"
   /usr/bin/touch "$trial/$failure"
@@ -354,6 +397,74 @@ done
   scripts/bootstrap.sh > "$trial/boot.sh"
 if /usr/bin/grep -Eq 'sudo -v|/usr/bin/curl' "$trial/boot.sh"; then exit 1; fi
 /bin/zsh "$trial/boot.sh" >/dev/null
+
+for failure in fail-app still-running; do
+  /usr/bin/touch "$trial/$failure"
+  expect_failure "菜单栏 App" "$trial/cli-2" install --app "$app"
+  expect_failure "菜单栏 App" "$cli" uninstall
+  [[ -f "$trial/running" && -d "$installed" && -x "$trial/usr/local/sbin/turboguard-daemon" ]]
+  /bin/rm "$trial/$failure"
+done
+
+# 后续失败时既要恢复原服务，也要保护接管前已有的备份。
+legacy=("$trial/Library/LaunchDaemons/com.local.disable-turbo-boost.plist" "$trial/usr/local/sbin/disable-turbo-boost-boot")
+for target in "$legacy[@]"; do
+  echo live > "$target"
+  echo earlier > "$target.disabled"
+done
+/usr/bin/touch "$trial/fail-cli"
+expect_failure "管理员命令失败" "$trial/cli-2" install --app "$app"
+for target in "$legacy[@]"; do
+  [[ "$(<"$target")" == live && "$(<"$target.disabled")" == earlier ]]
+done
+
+worker="$trial/usr/local/sbin/turboguard-daemon"
+echo old > "$worker"
+/usr/bin/touch "$trial/old-unresponsive"
+expect_failure "恢复失败" "$trial/cli-2" install --app "$app"
+[[ -e "$trial/registered" && ! -e "$trial/running" ]]
+/bin/rm "$trial/old-unresponsive"
+/usr/bin/touch "$trial/running" "$trial/reject-rollback"
+expect_failure "无法停止新服务" "$trial/cli-2" install --app "$app"
+[[ "$(<"$worker")" != old && -e "$trial/running" ]]
+/bin/rm "$trial/fail-cli" "$trial/reject-rollback"
+"$cli" upgrade >/dev/null
+for target in "$legacy[@]"; do
+  copies=( "$target".disabled-*(N) )
+  [[ "$(<"$target.disabled")" == earlier && "$(<"$copies[1]")" == live ]]
+done
+
+# 在最后提交 CLI 前终止临时安装器，下一次维护应该识别中断并清理其副本。
+/usr/bin/touch "$trial/pause-cli"
+"$trial/cli-2" install --app "$app" >/dev/null 2>&1 &
+installer=$!
+for _ in {1..200}; do
+  [[ -e "$trial/switching" ]] && break
+  /bin/sleep 0.05
+done
+[[ -e "$trial/switching" ]]
+kill "$installer"
+wait "$installer" 2>/dev/null || true
+/bin/rm "$trial/pause-cli"
+copies=( "$installed".backup-*(N) )
+(( $#copies == 1 ))
+/usr/bin/touch "$trial/keep-backups" "$worker.backup-manual"
+expect_failure "备份清理失败" "$cli" upgrade
+/bin/rm "$trial/keep-backups"
+"$cli" upgrade >/dev/null
+copies=( "$installed".backup-*(N) "$worker".backup-*(N) "$support"/.pending-install-*(N) )
+[[ $#copies == 1 && "$copies[1]" == "$worker.backup-manual" ]]
+
+"$cli" uninstall >/dev/null
+# 首次安装失败后，下一次安装仍能读取旧配置。
+/usr/bin/touch "$trial/fail-service"
+expect_failure "加载失败" "$trial/cli-2" install --app "$app"
+[[ ! -e "$support/config" && ! -e "$support/ipc" && ! -d "$requests" ]]
+/bin/rm "$trial/fail-service"
+/bin/mkdir -p "$requests:h"
+echo AUTO_DISABLE=0 > "$requests:h/config"
+"$trial/cli-2" install --app "$app" >/dev/null
+[[ "$(<"$support/config")" == AUTO_DISABLE=0 ]]
 
 # 卸载仅在确认服务已停止后清理。查询或停服失败时保留安装，部分删除后仍可重试。
 /usr/bin/python3 - "$support" "$cli" <<'PY'
