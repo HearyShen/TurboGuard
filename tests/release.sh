@@ -43,6 +43,7 @@ log="${0:A:h:h}"
 echo "$1 $2" >> "$log/calls"
 if [[ "$1" == release ]]; then
   echo "$2" >> "$log/writes"
+  /bin/cat > "$log/notes"
   [[ "$2" == create && "$3" == v1.2.3 && "$*" == *--verify-tag* ]]
   [[ -x "$4" && -s "$5" && "$(<"$6")" == 1.2.3 ]]
   exit 0
@@ -165,5 +166,7 @@ blocked published "已有 Release"
 blocked conflict "指向其他提交"
 run publish --publish v1.2.3 || failed publish
 [[ "$(<"$trial/writes")" == $'tag\ncreate' ]] || failed publish
+entry="$(/usr/bin/grep '^[(]tg_bootstrap=' "$root/README.md")"
+/usr/bin/grep -qFx "    $entry" "$trial/notes" || failed bootstrap
 run retry --publish v1.2.3 || failed retry
 [[ "$(<"$trial/writes")" == create ]] || failed retry

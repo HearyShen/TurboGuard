@@ -88,7 +88,7 @@ App / CLI ──写 cmd-<id>──> daemon 每 5s 扫信箱、执行、写 resul
 一句话安装（会请求一次管理员权限）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HearyShen/TurboGuard/main/scripts/bootstrap.sh | zsh
+(tg_bootstrap=$(/usr/bin/curl -fsSL --max-time 60 https://raw.githubusercontent.com/HearyShen/TurboGuard/main/scripts/bootstrap.sh) && [[ -n "$tg_bootstrap" ]] && /bin/zsh -c "$tg_bootstrap")
 ```
 
 bootstrap 只做一件事：下载 `turboguard` CLI 到临时目录，交给它完成安装。**不需要 git、不需要 Xcode 命令行工具，本机不留任何源码目录**。之后从 **Launchpad** 点 TurboGuard 图标即可打开菜单栏。

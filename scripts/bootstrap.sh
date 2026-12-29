@@ -1,6 +1,6 @@
 #!/bin/zsh
 # TurboGuard 一句话安装入口
-#   curl -fsSL https://raw.githubusercontent.com/HearyShen/TurboGuard/main/scripts/bootstrap.sh | zsh
+# (tg_bootstrap=$(/usr/bin/curl -fsSL --max-time 60 https://raw.githubusercontent.com/HearyShen/TurboGuard/main/scripts/bootstrap.sh) && [[ -n "$tg_bootstrap" ]] && /bin/zsh -c "$tg_bootstrap")
 # 只做一件事：从 GitHub Release 下载 turboguard CLI 到临时目录，交给它完成安装。
 # 全程不留源码目录（不需要 ~/.local/share/TurboGuard）。
 set -euo pipefail

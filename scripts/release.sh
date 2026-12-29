@@ -71,7 +71,7 @@ Intel Mac 睿频管理工具，包含菜单栏 App 和 turboguard CLI，适用�
 
 请先用 Turbo Boost Switcher 成功关闭一次睿频，使 KEXT 处于 staged 状态。
 
-    curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/bootstrap.sh | zsh
+    (tg_bootstrap=\$(/usr/bin/curl -fsSL --max-time 60 https://raw.githubusercontent.com/$REPO/main/scripts/bootstrap.sh) && [[ -n "\$tg_bootstrap" ]] && /bin/zsh -c "\$tg_bootstrap")
 
 ### 安装后
 
