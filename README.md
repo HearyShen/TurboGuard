@@ -215,7 +215,7 @@ GitHub Release 资产：
 
 向 `main` 提 PR 或推送提交时，GitHub Actions 会运行脚本检查、单元测试、mock 集成测试和发布流程回归，并编译和验证 App 与 CLI。
 
-`main` 为受保护分支。开发分支完成本地验证和相关真机验收、通过 PR CI 并取得审批后合入。[贡献指南](CONTRIBUTING.md)
+`main` 为受保护分支。开发分支完成本地验证和相关真机验收、通过 PR CI 后合入（个人项目由所有者自审）。[贡献指南](CONTRIBUTING.md)
 
 常用脚本：
 
@@ -262,7 +262,7 @@ M 系列没有这套 Intel Turbo Boost KEXT 机制，也没有对应的 `kmutil 
 
 ## 贡献
 
-欢迎 Issue 与 PR。请先读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解分支与审批流程。
+欢迎 Issue 与 PR。请先读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解分支与发布流程。
 
 ## License
 

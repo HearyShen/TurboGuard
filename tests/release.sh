@@ -67,22 +67,13 @@ case "$2" in
   graphql)
     record="验收通过 $TG_HEAD"
     edited=2026-01-01
-    reviewed=2026-01-01
-    decision=APPROVED
-    revision="$TG_HEAD"
     case "$TG_CASE" in
       stale) record="验收通过 old" ;;
       post) edited=2026-01-03 ;;
-      no-approval) decision=REVIEW_REQUIRED ;;
-      old-review) revision=old ;;
-      late-review) reviewed=2026-01-03 ;;
     esac
     /bin/cat <<JSON
 {"data":{"repository":{"pullRequest":{
-  "createdAt":"2026-01-01","lastEditedAt":"$edited","headRefOid":"$TG_HEAD","body":"$record",
-  "reviewDecision":"$decision","latestOpinionatedReviews":{"nodes":[
-    {"state":"APPROVED","submittedAt":"$reviewed","commit":{"oid":"$revision"}}
-  ]}
+  "createdAt":"2026-01-01","lastEditedAt":"$edited","headRefOid":"$TG_HEAD","body":"$record"
 }}}}
 JSON
     ;;
@@ -226,9 +217,6 @@ blocked late "合入后才完成"
 blocked pending "push CI 尚未通过"
 blocked stale "缺少最终提交的验收记录"
 blocked post "合入后修改"
-blocked no-approval "有效审批"
-blocked old-review "有效审批"
-blocked late-review "有效审批"
 blocked changed "合入后的文件"
 blocked behind "远端 main 不一致"
 blocked published "已有 Release"

@@ -49,15 +49,13 @@ def check_ci(repo, event, sha, merged_at=None):
 
 
 def check_acceptance(repo, pr):
-    # REST 的 updated_at 也包含合入和评论时间。正文编辑和 Review 各有独立时间。
+    # 个人项目由仓库所有者自审并合入；GitHub 不允许作者批准自己的 PR，
+    # 因此核对合入前的验收记录与正文最后编辑时间，不要求 GitHub 审批记录。
     query = """
     query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) {
-          createdAt lastEditedAt headRefOid body reviewDecision
-          latestOpinionatedReviews(first: 100) {
-            nodes { state submittedAt commit { oid } }
-          }
+          createdAt lastEditedAt headRefOid body
         }
       }
     }
@@ -71,13 +69,6 @@ def check_acceptance(repo, pr):
         sys.exit(f"PR #{pr['number']} 缺少最终提交的验收记录，见 CONTRIBUTING.md")
     if (details["lastEditedAt"] or details["createdAt"]) > pr["merged_at"]:
         sys.exit("PR 正文在合入后修改，无法确认合入前验收记录")
-    approved = any(
-        review["state"] == "APPROVED" and (review["commit"] or {}).get("oid") == head
-        and review["submittedAt"] and review["submittedAt"] <= pr["merged_at"]
-        for review in details["latestOpinionatedReviews"]["nodes"]
-    )
-    if not approved or details["reviewDecision"] != "APPROVED":
-        sys.exit("缺少合入前对最终提交的有效审批")
 
 
 def check_release(repo, tag, commit):
