@@ -549,7 +549,8 @@ func opUninstall() throws {
     if FileManager.default.fileExists(atPath: userSupport) {
         try FileManager.default.removeItem(atPath: userSupport)
     }
-    try sudoCheck(["/bin/rm", "-f", logFile, "/var/log/turboguard-error.log"])
+    try sudoCheck(["/bin/rm", "-f", logFile, logFile + ".recover",
+                   "/var/log/turboguard-error.log", "/var/log/turboguard-error.log.recover"])
     try sudoCheck(["/bin/rm", "-rf", rootIPC, configFile])
     try sudoCheck(["/bin/rm", "-rf", rootSupport])
     step("删除 CLI 自身")

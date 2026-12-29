@@ -101,9 +101,7 @@ final class TurboGuardService: ObservableObject {
     func refresh() {
         var s = state
         s.kextLoaded = Self.readState()
-        if let auto = Self.readConfig() {
-            s.autoDisable = auto
-        }
+        s.autoDisable = Self.readConfig() ?? true
         state = s
     }
 
@@ -117,9 +115,8 @@ final class TurboGuardService: ObservableObject {
 
     // 优先读 root 配置，兼容旧版仍留在用户目录的 config
     static func readConfig() -> Bool? {
-        if let s = try? String(contentsOfFile: Constants.configFile, encoding: .utf8),
-           let auto = TurboCore.autoDisable(fromConfig: s) {
-            return auto
+        if let s = try? String(contentsOfFile: Constants.configFile, encoding: .utf8) {
+            return TurboCore.autoDisable(fromConfig: s)
         }
         if let s = try? String(contentsOfFile: Constants.legacyConfigFile, encoding: .utf8) {
             return TurboCore.autoDisable(fromConfig: s)
@@ -139,7 +136,7 @@ final class TurboGuardService: ObservableObject {
         task.waitUntilExit()
         guard task.terminationStatus == 0 else { return nil }
         let out = String(data: data, encoding: .utf8) ?? ""
-        return out.contains(Constants.kextID)
+        return TurboCore.containsExtension(Constants.kextID, in: out)
     }
 
     static func cpu() -> String {
@@ -155,11 +152,13 @@ final class TurboGuardService: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    // 与 CLI 相同的 id 生成：毫秒时间戳 + pid 尾数，进程重启也不会与旧命令/旧回执撞号
+    // 保持本进程内递增，同时避免复用磁盘上的旧回执。
     private func newCommandID() -> Int {
         let ms = Int(Date().timeIntervalSince1970 * 1000)
-        let id = ms * 1000 + Int(getpid() % 1000)
-        lastCommandID = max(id, lastCommandID + 1)
+        lastCommandID = TurboCore.commandID(milliseconds: ms, pid: getpid(), after: lastCommandID) { id in
+            FileManager.default.fileExists(atPath: Constants.ipcDir + "/cmd-\(id)") ||
+            FileManager.default.fileExists(atPath: Constants.rootIPC + "/result-\(id)")
+        }
         return lastCommandID
     }
 
@@ -195,7 +194,7 @@ final class TurboGuardService: ObservableObject {
                 }
             }
         }
-        lastMessage = "超时：守护进程未响应，请确认已安装并运行"
+        lastMessage = "超时，操作结果待确认，请先用 turboguard status 核实状态"
         refresh()
     }
 
