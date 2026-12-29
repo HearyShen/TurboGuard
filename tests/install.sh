@@ -223,6 +223,34 @@ printf 404 > "$trial/http-error"
 [[ -e "$trial/downloaded" && ! -e "$trial/stopped" ]]
 /bin/rm "$trial/http-error"
 
+# 直接执行 README 的入口，模拟传输中断和脚本自身失败。
+entry="$(/usr/bin/grep '^[(]tg_bootstrap=' README.md)"
+/usr/bin/grep -qFx "# $entry" scripts/bootstrap.sh
+entry="$(/usr/bin/sed "s|/usr/bin/curl|$trial/download|" <<< "$entry")"
+[[ "$entry" == *"$trial/download"* && "$entry" != *"/usr/bin/curl"* ]]
+/bin/cat > "$trial/download" <<'DOWNLOAD'
+#!/bin/zsh
+case "$scenario" in
+  empty) exit 0 ;;
+  timeout) exit 28 ;;
+  partial) echo 'echo started'; exit 28 ;;
+  error) echo 'exit 7' ;;
+  success) echo 'echo installed' ;;
+esac
+DOWNLOAD
+/bin/chmod +x "$trial/download"
+for shell in /bin/bash /bin/zsh; do
+  for scenario in empty timeout partial error success; do
+    rc=0
+    scenario="$scenario" "$shell" -c "$entry" > "$trial/output" || rc=$?
+    case "$scenario" in
+      success) [[ "$rc" == 0 && "$(<"$trial/output")" == installed ]] ;;
+      error) [[ "$rc" == 7 ]] ;;
+      *) [[ "$rc" != 0 && ! -s "$trial/output" ]] ;;
+    esac
+  done
+done
+
 # 一键安装在没有旧源码目录时也应成功退出。
 /usr/bin/sed \
   -e 's|/usr/sbin/sysctl -n machdep.cpu.brand_string|/bin/echo Intel|' \
