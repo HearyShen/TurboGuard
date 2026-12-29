@@ -84,7 +84,7 @@ case "$1" in
     if [[ -e "$base/fail-cli" && "$argv[-1]" == "$base/usr/local/bin/turboguard" ]]; then exit 1; fi
     shift
     /usr/bin/install -U "$@" ;;
-  /bin/mkdir|/bin/mv|/bin/rm|/bin/rmdir)
+  /bin/mkdir|/bin/mv|/bin/rm|/bin/rmdir|/bin/ln)
     utility="$1"
     shift
     if [[ "$utility" == /bin/rm && "$argv[-1]" == *.backup-* && -f "$base/keep-backups" ]]; then exit 1; fi
@@ -98,7 +98,17 @@ case "$1" in
       exit 1
     fi
     "$utility" "$@" ;;
-  /usr/sbin/chown|/bin/chmod|/usr/bin/touch) exit 0 ;;
+  /usr/bin/touch)
+    if [[ -e "$base/pause-config" ]]; then
+      /usr/bin/touch "$base/config-written"
+      for _ in {1..200}; do
+        [[ -e "$base/pause-config" ]] || exit 1
+        /bin/sleep 0.05
+      done
+      exit 1
+    fi
+    exit 0 ;;
+  /usr/sbin/chown|/bin/chmod) exit 0 ;;
   *) exit 2 ;;
 esac
 ADMIN
@@ -457,6 +467,55 @@ copies=( "$installed".backup-*(N) "$worker".backup-*(N) "$support"/.pending-inst
 [[ $#copies == 1 && "$copies[1]" == "$worker.backup-manual" ]]
 
 "$cli" uninstall >/dev/null
+# 创建初始配置后直接中断首装。重试只更新先前临时写入的值。
+for scenario in provisional replaced; do
+  /bin/rm -f "$trial/config-written"
+  /usr/bin/touch "$trial/pause-config"
+  "$trial/cli-2" install --app "$app" >/dev/null 2>&1 &
+  installer=$!
+  for _ in {1..200}; do
+    [[ -e "$trial/config-written" ]] && break
+    /bin/sleep 0.05
+  done
+  [[ -e "$trial/config-written" && ! -e "$cli" && "$(<"$support/config")" == AUTO_DISABLE=1 ]]
+  kill "$installer"
+  wait "$installer" 2>/dev/null || true
+  /bin/rm "$trial/pause-config"
+  expected=0
+  if [[ "$scenario" == replaced ]]; then
+    echo AUTO_DISABLE=1 > "$support/explicit"
+    /bin/mv -f "$support/explicit" "$support/config"
+    expected=1
+  fi
+  echo AUTO_DISABLE=0 > "$requests:h/config"
+  "$trial/cli-2" install --app "$app" >/dev/null
+  pending=( "$support"/.pending-install-*(N) )
+  [[ "$(<"$support/config")" == "AUTO_DISABLE=$expected" && $#pending == 0 ]]
+  "$cli" uninstall >/dev/null
+done
+
+# 旧版仅有空的 UUID 标记。标记以前就有的系统配置优先。
+for scenario in old-default pre-existing edited; do
+  /bin/mkdir -p "$support" "$requests:h"
+  expected=0
+  if [[ "$scenario" == pre-existing ]]; then
+    echo AUTO_DISABLE=1 > "$support/config"
+    expected=1
+  fi
+  /bin/mkdir "$support/.pending-install-00000000-0000-4000-8000-000000000099"
+  [[ -e "$support/config" ]] || echo AUTO_DISABLE=1 > "$support/config"
+  /bin/mkdir -p "$requests"
+  if [[ "$scenario" == edited ]]; then
+    echo AUTO_DISABLE=1 > "$support/config"
+    expected=1
+  fi
+  /bin/sleep 0.05
+  echo AUTO_DISABLE=0 > "$requests:h/config"
+  "$trial/cli-2" install --app "$app" >/dev/null
+  [[ "$(<"$support/config")" == "AUTO_DISABLE=$expected" ]]
+  "$cli" uninstall >/dev/null
+done
+
 # 首次安装失败后，下一次安装仍能读取旧配置。
 /usr/bin/touch "$trial/fail-service"
 expect_failure "加载失败" "$trial/cli-2" install --app "$app"

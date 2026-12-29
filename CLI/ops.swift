@@ -80,7 +80,7 @@ private func stageInstall(in directory: String, localApp: String?) throws {
 }
 
 // root 拥有的运行目录：state / result-<id> / config。用户只读，root daemon 只写这里。
-func prepareRootSupport() throws {
+private func prepareRootSupport(firstInstallMarker: String?) throws {
     step("准备运行目录（root 所有）与配置")
     try sudoCheck(["/usr/sbin/chown", "root:wheel", rootSupport, rootIPC])
     try sudoCheck(["/bin/chmod", "0755", rootSupport, rootIPC])
@@ -94,7 +94,12 @@ func prepareRootSupport() throws {
         let tmp = NSTemporaryDirectory() + "tg-config-\(UUID().uuidString)"
         defer { try? FileManager.default.removeItem(atPath: tmp) }
         try "AUTO_DISABLE=\(val ? 1 : 0)\n".write(toFile: tmp, atomically: true, encoding: .utf8)
-        try sudoCheck(["/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "0644", tmp, configFile])
+        // 首装的配置先写在本次记录中。同目录硬链接可在进程中断后辨认原文件。
+        let target = firstInstallMarker.map { $0 + "/initial-\(val ? 1 : 0)" } ?? configFile
+        try sudoCheck(["/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "0644", tmp, target])
+        if firstInstallMarker != nil {
+            try sudoCheck(["/bin/ln", target, configFile])
+        }
         say("  配置: \(configFile)（AUTO_DISABLE=\(val ? 1 : 0)）")
     }
 }
@@ -192,6 +197,38 @@ private func pendingInstalls() throws -> Set<String> {
     return ids
 }
 
+private func removeInstallMarker(_ marker: String) throws {
+    for path in [marker + "/initial-0", marker + "/initial-1"] where FileManager.default.fileExists(atPath: path) {
+        try sudoCheck(["/bin/rm", "-f", path])
+    }
+    try sudoCheck(["/bin/rmdir", marker])
+}
+
+// 用户后来保存的配置会替换文件，手工原地修改也必须保留。
+private func hasProvisionalConfig() throws -> Bool {
+    let fm = FileManager.default
+    guard let raw = try? String(contentsOfFile: configFile, encoding: .utf8),
+          let current = TurboCore.autoDisable(fromConfig: raw),
+          let legacy = try? String(contentsOfFile: legacyConfigFile, encoding: .utf8),
+          let preference = TurboCore.autoDisable(fromConfig: legacy),
+          current != preference else { return false }
+    let previous = current ? "initial-1" : "initial-0"
+    let records = try pendingInstalls().map { rootSupport + "/" + pendingPrefix + $0 }
+    if records.contains(where: { sameFile($0 + "/" + previous, configFile) }) { return true }
+
+    // 1.1.14 只有空标记。仅在能确认“建标记 → 写默认值 → 新建信箱 → 修改旧值”时迁移。
+    guard records.count == 1, let marker = records.first, raw == "AUTO_DISABLE=1\n",
+          (try? fm.contentsOfDirectory(atPath: marker))?.isEmpty == true,
+          let start = try? fm.attributesOfItem(atPath: marker)[.creationDate] as? Date,
+          let config = try? fm.attributesOfItem(atPath: configFile),
+          let created = config[.creationDate] as? Date,
+          let written = config[.modificationDate] as? Date,
+          let mailbox = try? fm.attributesOfItem(atPath: userIPC)[.creationDate] as? Date,
+          let changed = try? fm.attributesOfItem(atPath: legacyConfigFile)[.modificationDate] as? Date
+    else { return false }
+    return start < created && written < mailbox && mailbox < changed
+}
+
 // 只在新安装已提交或用户主动卸载时清理中断的备份。失败时保留标记供重试。
 private func finishPendingInstalls() throws {
     let fm = FileManager.default
@@ -202,7 +239,7 @@ private func finishPendingInstalls() throws {
             try fm.removeItem(atPath: appPath + suffix)
         }
         let marker = rootSupport + "/" + pendingPrefix + id
-        if fm.fileExists(atPath: marker) { try sudoCheck(["/bin/rmdir", marker]) }
+        if fm.fileExists(atPath: marker) { try removeInstallMarker(marker) }
     }
 }
 
@@ -318,10 +355,14 @@ private func activateInstall(from directory: String) throws {
     let legacyDaemon = "/usr/local/sbin/disable-turbo-boost-boot"
     var undo: [() throws -> Void] = []
     var newServiceStarted = false
+    let fresh = !fm.fileExists(atPath: daemonPath) && !fm.fileExists(atPath: plistPath)
+    let firstInstall = fresh && !fm.fileExists(atPath: cliPath) && !fm.fileExists(atPath: appPath)
+    if firstInstall, try hasProvisionalConfig() {
+        try sudoCheck(["/bin/rm", "-f", configFile])
+    }
     try sudoCheck(["/bin/mkdir", "-p", marker])
 
     do {
-        let fresh = !fm.fileExists(atPath: daemonPath) && !fm.fileExists(atPath: plistPath)
         let created = fresh ? [configFile, rootIPC].filter { !fm.fileExists(atPath: $0) } : []
         let newDirectories = fresh ? [userIPC, userSupport].filter { !fm.fileExists(atPath: $0) } : []
         undo.append {
@@ -329,7 +370,7 @@ private func activateInstall(from directory: String) throws {
             if !created.isEmpty { try sudoCheck(["/bin/rm", "-rf"] + created) }
         }
         try sudoCheck(["/bin/mkdir", "-p", rootIPC])
-        try prepareRootSupport()
+        try prepareRootSupport(firstInstallMarker: firstInstall ? marker : nil)
         try prepareSupport()
 
         if fm.fileExists(atPath: appPath), try stopInstalledApp() {
@@ -393,7 +434,7 @@ private func activateInstall(from directory: String) throws {
                 fputs("恢复失败: \(error.localizedDescription)\n", stderr)
             }
         }
-        if restored { try sudoCheck(["/bin/rmdir", marker]) }
+        if restored { try removeInstallMarker(marker) }
         throw error
     }
     do { try finishPendingInstalls() }
