@@ -140,6 +140,14 @@ blocked(){
 run preview || failed preview
 [[ -x build/candidate/turboguard && ! -e "$trial/calls" ]] || failed offline
 blocked version "VERSION" v1.2.4
+for invalid in 1.2.03 9223372036854775808.0.0; do
+  echo "$invalid" > VERSION
+  blocked version "VERSION" "v$invalid"
+done
+printf '1.2.3\r\n' > VERSION
+run preview || failed crlf
+[[ "$(<build/candidate/latest-version)" == "1.2.3" ]] || failed normalise
+/usr/bin/git restore VERSION
 /usr/bin/git switch -q -c feature
 blocked feature "请在 main 上发布"
 /usr/bin/git switch -q main

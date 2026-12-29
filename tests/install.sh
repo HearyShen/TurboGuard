@@ -32,6 +32,7 @@ fi
 #!/bin/zsh
 set -eu
 base="${0:A:h}"
+/usr/bin/touch "$base/authorized"
 [[ "$1" == -n ]] && exit 0
 shift 3
 case "$1" in
@@ -81,6 +82,7 @@ out="$argv[-1]"
 [[ "$out" == "$base"/* ]] || exit 2
 case "$argv[-3]" in
   */latest/download/latest-version)
+    [[ ! -f "$base/warn" ]] || echo "transport diagnostic" >&2
     if [[ -f "$base/http-error" ]]; then
       /bin/cat "$base/http-error"
     else
@@ -142,6 +144,16 @@ expect_failure(){
   fi
 }
 
+# 所有参数验证都应在安装、授权和命令投递之前完成。
+for subcommand in status logs install uninstall upgrade enable disable auto-disable version; do
+  "$trial/cli-1" "$subcommand" --help | /usr/bin/grep -q "用法"
+  "$trial/cli-1" "$subcommand" -h | /usr/bin/grep -q "用法"
+done
+for subcommand in uninstall enable disable status logs version; do
+  expect_failure "参数错误" "$trial/cli-1" "$subcommand" --dry-run
+done
+[[ ! -e "$trial/authorized" && ! -e "$requests" && ! -e "$trial/downloaded" ]]
+
 # 兼容旧日志已经截断的 UTF-8 首字节，后续完整行应可读。
 /bin/mkdir -p "$trial/log"
 printf '\200\n最新一行\n' > "$trial/log/turboguard.log"
@@ -160,7 +172,13 @@ expect_failure "App 版本" "$trial/cli-2" install --app "$app"
 [[ ! -e "$trial/stopped" ]]
 
 # 远端版本必须有效且与菜单确认的目标一致，失败时保留原安装。
-for marker in "" unavailable 2..0; do
+echo 1.0.0 > "$trial/version"
+/usr/bin/touch "$trial/warn"
+"$cli" upgrade > "$trial/result" 2> "$trial/stderr"
+/usr/bin/grep -q "已是最新" "$trial/result"
+/usr/bin/grep -q "transport diagnostic" "$trial/stderr"
+/bin/rm "$trial/warn"
+for marker in "" unavailable 2..0 1.0.00; do
   echo "$marker" > "$trial/version"
   expect_failure "无法解析 latest-version" "$cli" upgrade
 done

@@ -34,7 +34,8 @@ func say(_ s: String) { print(s) }
 func step(_ s: String) { print("\n==> \(s)") }
 func die(_ s: String) -> Never { fputs("错误: \(s)\n", stderr); exit(1) }
 
-func run(_ path: String, _ args: [String], capture: Bool = false) -> (code: Int32, out: String) {
+func run(_ path: String, _ args: [String], capture: Bool = false,
+         mergeErrors: Bool = true) -> (code: Int32, out: String) {
     let p = Process()
     p.launchPath = path
     p.arguments = args
@@ -44,7 +45,7 @@ func run(_ path: String, _ args: [String], capture: Bool = false) -> (code: Int3
         // 非捕获模式下子进程继承终端，pipe 没有写端，readDataToEndOfFile 会永久阻塞。
         let pipe = Pipe()
         p.standardOutput = pipe
-        p.standardError = pipe
+        if mergeErrors { p.standardError = pipe }
         do { try p.run() } catch { return (-1, "\(error)") }
         data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
@@ -226,6 +227,14 @@ func runMaintenance(_ operation: () throws -> Void) {
 
 let args = Array(CommandLine.arguments.dropFirst())
 let cmd = args.first ?? "help"
+// 解析完成后才允许投递命令、请求授权或启动运维操作。
+if args.contains("-h") || args.contains("--help") {
+    usage()
+    exit(0)
+}
+if args.count > 1 && !["auto-disable", "install", "upgrade"].contains(cmd) {
+    die("参数错误，请运行 turboguard help 查看用法")
+}
 switch cmd {
 case "status":   cmdStatus()
 case "disable":  cmdControl("disable")
@@ -249,7 +258,7 @@ case "upgrade":
     }
 case "uninstall": runMaintenance(opUninstall)
 case "version":  say(version)
-case "help", "-h", "--help": usage()
+case "help":     usage()
 default:
     fputs("未知命令: \(cmd)\n", stderr)
     usage()

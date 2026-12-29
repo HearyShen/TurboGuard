@@ -118,6 +118,10 @@ check("releaseVersion 拒绝缺段、多段、非数字、负数和溢出") {
         TurboCore.releaseVersion($0) == nil
     }
 }
+check("releaseVersion 拒绝前导零并接受单个零") {
+    TurboCore.releaseVersion("1.1.013") == nil &&
+    TurboCore.releaseVersion("0.1.0\r\n") == "0.1.0"
+}
 check("isRemoteNewer 远端格式错误时拒绝升级") {
     !TurboCore.isRemoteNewer("2.error.0", than: "1.1.8")
 }

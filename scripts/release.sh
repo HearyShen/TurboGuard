@@ -10,8 +10,20 @@ cd "$ROOT"
 say(){ printf '\n==> %s\n' "$*"; }
 die(){ printf '\n错误: %s\n' "$*" >&2; exit 1; }
 
-version="$(<VERSION)"
-[[ "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] || die "请检查 VERSION 中的版本号"
+version="$(/usr/bin/python3 - <<'PY'
+from pathlib import Path
+import sys
+parts = Path("VERSION").read_text().strip().split(".")
+if len(parts) != 3:
+    sys.exit(1)
+for part in parts:
+    if not part.isascii() or not part.isdecimal() or len(part) > 19:
+        sys.exit(1)
+    if str(int(part)) != part or int(part) > sys.maxsize:
+        sys.exit(1)
+print(".".join(parts))
+PY
+)" || die "请检查 VERSION 中的版本号"
 TAG="v$version"
 mode="${1:---dry-run}"
 case "$mode" in
@@ -86,7 +98,7 @@ cp build/release/turboguard "$WORK/turboguard"
 # App 单独打包，CLI install 解压后复制到 /Applications
 tar -czf "$WORK/TurboGuard.app.tar.gz" -C build/release TurboGuard.app
 xattr -dr com.apple.quarantine "$WORK/turboguard" "$WORK/TurboGuard.app.tar.gz" 2>/dev/null || true
-/bin/cp VERSION "$WORK/latest-version"
+printf '%s\n' "$version" > "$WORK/latest-version"
 
 ./scripts/test.sh
 

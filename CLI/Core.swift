@@ -69,7 +69,9 @@ enum TurboCore {
     /// Release 资产和菜单确认的版本使用完整的三段版本号。
     static func releaseVersion(_ text: String) -> String? {
         guard let parsed = parseVersion(text), parsed.parts.count == 3 else { return nil }
-        return parsed.value
+        // 发布标签使用规范的三段十进制数字，避免字符串等值与数值等值走不同分支。
+        let canonical = parsed.parts.map(String.init).joined(separator: ".")
+        return parsed.value == canonical ? canonical : nil
     }
 
     /// 逐段比较，兼容旧的短版本号。
