@@ -69,6 +69,9 @@ case "$1" in
     if [[ "$utility" == /bin/rm && "$argv[-1]" == "$base/usr/local/bin/turboguard" && -f "$base/fail-remove" ]]; then
       exit 1
     fi
+    if [[ "$utility" == /bin/rm && "$argv[-1]" == "$base/Library/Application Support/TurboGuard" && -e "$base/fail-directory" ]]; then
+      exit 1
+    fi
     "$utility" "$@" ;;
   /usr/sbin/chown|/bin/chmod|/usr/bin/touch) exit 0 ;;
   *) exit 2 ;;
@@ -81,6 +84,14 @@ set -eu
 base="${0:A:h}"
 out="$argv[-1]"
 [[ "$out" == "$base"/* ]] || exit 2
+if [[ -f "$base/pause" && "$argv[-3]" == */TurboGuard.app.tar.gz ]]; then
+  /bin/mv "$base/pause" "$base/paused"
+  for _ in {1..400}; do
+    [[ -e "$base/paused" ]] || break
+    /bin/sleep 0.05
+  done
+  [[ ! -e "$base/paused" ]] || exit 28
+fi
 case "$argv[-3]" in
   */latest/download/latest-version)
     [[ ! -f "$base/warn" ]] || echo "transport diagnostic" >&2
@@ -240,7 +251,26 @@ for failure in fail-fetch fail-service fail-probe fail-cli; do
   [[ "$(/bin/cat "$trial/usr/local/sbin/turboguard-daemon")" == old ]]
   /bin/rm "$trial/$failure"
 done
+# 第一个安装器在下载中，另一进程先完成切换。旧请求拿到锁时要重查。
+pause_install(){
+  /usr/bin/touch "$trial/pause"
+  "$cli" "$@" > "$trial/delayed" 2>&1 &
+  delayed=$!
+  for _ in {1..200}; do
+    [[ -f "$trial/paused" ]] && return 0
+    /bin/sleep 0.05
+  done
+  echo "未进入下载等待" >&2
+  exit 1
+}
+resume_install(){
+  /bin/rm "$trial/paused"
+  if wait "$delayed"; then echo "过期的安装仍然成功" >&2; exit 1; fi
+  /usr/bin/grep -q "安装已发生变化" "$trial/delayed"
+}
+pause_install upgrade --expect-version 2.0.0
 "$cli" upgrade --expect-version 2.0.0 >/dev/null
+resume_install
 [[ "$("$cli" version)" == 2.0.0 && -f "$trial/running" && ! -f "$installed/old" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed/Contents/Info.plist")" == 2.0.0 ]]
 
@@ -312,9 +342,21 @@ for failure in fail-query fail-stop still-loaded; do
   [[ -x "$trial/usr/local/sbin/turboguard-daemon" && -f "$trial/Library/LaunchDaemons/com.local.turboguard.plist" ]]
   /bin/rm "$trial/$failure"
 done
+# 运行目录的清理与 CLI 自身的清理都要支持重试。
+/usr/bin/touch "$trial/fail-directory"
+expect_failure "管理员命令失败" "$cli" uninstall
+[[ -x "$cli" && -d "$support" ]]
+/bin/rm "$trial/fail-directory"
 /usr/bin/touch "$trial/fail-remove"
 expect_failure "管理员命令失败" "$cli" uninstall
 [[ ! -e "$trial/registered" && -x "$cli" ]]
 /bin/rm "$trial/fail-remove"
 "$cli" uninstall >/dev/null
 [[ ! -e "$cli" && ! -e "$installed" && ! -e "$support" ]]
+
+# 卸载完成后放行此前已经开始的下载，安装不能复活。
+"$trial/cli-2" install --app "$app" >/dev/null
+pause_install install
+"$cli" uninstall >/dev/null
+resume_install
+[[ ! -e "$cli" && ! -e "$installed" && ! -e "$support" && ! -e "$trial/running" ]]

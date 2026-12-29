@@ -177,22 +177,56 @@ private func stopServiceIfLoaded(_ name: String) throws -> Bool {
     throw InstallError("服务 \(name) 仍处于注册状态，请稍后重试")
 }
 
-private func maintenanceLock() throws -> Int32 {
-    if !FileManager.default.fileExists(atPath: rootSupport) {
-        try sudoCheck(["/bin/mkdir", "-p", rootSupport])
+// 网络和授权可能跨越另一次完整的维护操作。下载的 CLI 也沿用原请求的起点。
+private func installationSnapshot() -> String {
+    [cliPath, appPath, daemonPath, plistPath].map { path in
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return "-" }
+        return "\(info.st_dev):\(info.st_ino):\(info.st_birthtimespec.tv_sec):\(info.st_birthtimespec.tv_nsec)"
+    }.joined(separator: ",")
+}
+
+private let snapshotKey = "TURBOGUARD_UPGRADE_BASE"
+private let initialInstallation = ProcessInfo.processInfo.environment[snapshotKey] ?? installationSnapshot()
+
+private func checkInstallationSnapshot() throws {
+    guard initialInstallation == installationSnapshot() else {
+        throw InstallError("等待期间安装已发生变化，本次操作已取消，请重新确认")
     }
-    let lock = open(rootSupport, O_RDONLY | O_CLOEXEC)
-    guard lock >= 0 else { throw InstallError("无法打开安装目录") }
+}
+
+private func lockPath(_ path: String) throws -> Int32 {
+    let lock = open(path, O_RDONLY | O_CLOEXEC)
+    guard lock >= 0 else { throw InstallError("无法打开安装路径 \(path)") }
     var held = stat()
     var current = stat()
     // 卸载会在最后移除目录。打开后若目录已被替换，旧描述符上的锁不再有效。
     guard flock(lock, LOCK_EX | LOCK_NB) == 0,
-          fstat(lock, &held) == 0, stat(rootSupport, &current) == 0,
+          fstat(lock, &held) == 0, stat(path, &current) == 0,
           held.st_dev == current.st_dev, held.st_ino == current.st_ino else {
         close(lock)
         throw InstallError("另一个安装或卸载正在进行，请稍后重试")
     }
     return lock
+}
+
+private func maintenanceLocks() throws -> [Int32] {
+    try checkInstallationSnapshot()
+    if !FileManager.default.fileExists(atPath: rootSupport) {
+        try sudoCheck(["/bin/mkdir", "-p", rootSupport])
+    }
+    // 卸载最后会移除目录。继续锁住 CLI，直至成功移除或退出重试。
+    var locks = [try lockPath(rootSupport)]
+    do {
+        if FileManager.default.fileExists(atPath: cliPath) {
+            locks.append(try lockPath(cliPath))
+        }
+        try checkInstallationSnapshot()
+        return locks
+    } catch {
+        for fd in locks { close(fd) }
+        throw error
+    }
 }
 
 // 先备份和切换组件，最后才提交 CLI 版本。失败时按变更的逆序恢复。
@@ -292,12 +326,13 @@ func opInstall(localApp: String? = nil) throws {
     let directory = NSTemporaryDirectory() + "tg-install-\(UUID().uuidString)"
     try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(atPath: directory) }
+    try checkInstallationSnapshot()
     try stageInstall(in: directory, localApp: localApp)
 
     step("请求管理员权限")
     try ensureRoot()
-    let lock = try maintenanceLock()
-    defer { close(lock) }
+    let locks = try maintenanceLocks()
+    defer { for fd in locks { close(fd) } }
     let parents = [daemonPath, cliPath].map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
     try sudoCheck(["/bin/mkdir", "-p", rootIPC] + parents)
     try prepareRootSupport()
@@ -318,6 +353,7 @@ func opUpgrade(expectedVersion: String? = nil) throws {
         try checkInstallationOwner(daemon)
     }
     // 先检查是否已是最新（不提权、不下载大文件）——只有一行文本文件
+    try checkInstallationSnapshot()
     step("检查更新（当前版本 \(version)）")
     let tmpCheck = NSTemporaryDirectory() + "tg-ver-\(UUID().uuidString)"
     defer { try? FileManager.default.removeItem(atPath: tmpCheck) }
@@ -371,15 +407,17 @@ func opUpgrade(expectedVersion: String? = nil) throws {
         return
     }
     // 从临时目录运行配套安装器，由它在最后一步替换系统 CLI。
-    let r = run(newCLI, ["install"])
+    try checkInstallationSnapshot()
+    let r = run("/usr/bin/env", ["\(snapshotKey)=\(initialInstallation)", newCLI, "install"])
     if r.code != 0 { throw InstallError("升级失败，可运行 turboguard upgrade 重试") }
 }
 
 func opUninstall() throws {
+    try checkInstallationSnapshot()
     step("请求管理员权限")
     try ensureRoot()
-    let lock = try maintenanceLock()
-    defer { close(lock) }
+    let locks = try maintenanceLocks()
+    defer { for fd in locks { close(fd) } }
     step("停止并删除 daemon 与 plist")
     _ = try stopServiceIfLoaded(label)
     try sudoCheck(["/bin/rm", "-f", plistPath, daemonPath])
@@ -395,10 +433,9 @@ func opUninstall() throws {
     }
     try sudoCheck(["/bin/rm", "-f", logFile, "/var/log/turboguard-error.log"])
     try sudoCheck(["/bin/rm", "-rf", rootIPC, configFile])
+    try sudoCheck(["/bin/rm", "-rf", rootSupport])
     step("删除 CLI 自身")
     try sudoCheck(["/bin/rm", "-f", cliPath])
-    // 最后释放用于互斥的目录，防止新安装在旧 CLI 删除前开始。
-    try sudoCheck(["/bin/rm", "-rf", rootSupport])
     say("""
     \n已彻底卸载 TurboGuard（含 CLI 自身）。
       - KEXT 与 Turbo Boost Switcher.app 未删除
