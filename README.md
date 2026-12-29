@@ -33,7 +33,7 @@ Intel 睿频用功耗和发热换取有限的性能提升。在 MacBook 的轻�
 - **轻量**：App 空闲零 CPU；daemon 常驻约 0.15% 单核；CLI 是短命进程，无常驻开销
 - **日志自管理**：daemon 写入前原地裁剪，主日志约保留最近 500 行 / 256 KiB、错误日志 200 行 / 128 KiB，无归档、无系统轮转配置
 - **一句话安装**：不需要 git、不需要 Xcode，本机不留源码目录
-- **权限隔离**：App 与 CLI 全程不提权，只有 root daemon 碰内核；daemon 只读用户投递的命令、只写 root 独有的运行目录，不跟随符号链接
+- **权限隔离**：App 和 CLI 日常控制由 root daemon 操作 KEXT，CLI 安装、升级与卸载按需请求管理员授权；daemon 只读用户投递的命令、只写 root 独有的运行目录，不跟随符号链接
 
 ## 工作原理
 
@@ -66,16 +66,17 @@ App / CLI ──写 cmd-<id>──> daemon 每 5s 扫信箱、执行、写 resul
                                     └── KEXT 状态变化后原地写 state ──> App 监听写事件、刷新图标
 ```
 
-- **命令通道**：每条命令一个独立文件 `cmd-<id>`（`id` 为毫秒时间戳 + pid 尾数）。daemon 只接受属主为安装用户、非符号链接的普通文件，且文件名必须与内容里的纯数字 `id` 一致；处理完立即删除。回执按 id 隔离，不串号、不会读到陈旧结果。
+- **命令通道**：每条命令一个独立文件 `cmd-<id>`（编号由毫秒时间戳和完整 PID 生成）。daemon 只接受属主为安装用户、非符号链接的普通文件，且文件名必须与内容里的纯数字 `id` 一致；取出后立即删除。已等待 45 秒的请求会过期，客户端生成编号时会避开已有的命令和回执。操作开始后若等待超时，请先用 `turboguard status` 确认当前状态。
 - **root 不向用户可写目录写任何文件**：`state` / `result-<id>` / `config` 全部落在 root 拥有、`0755` 的运行目录里，用户只读；旧版留在用户目录的 `config` 会在升级后首次安装 / 启动时自动迁移。
-- **状态以 daemon 为准**：操作结束后 daemon 把实测结果写进 `state`。查询失败时，菜单栏显示问号，CLI 显示「未知」。其他工具改变 KEXT 后，可运行 `turboguard status` 主动查询并刷新菜单栏，通常要等一次命令轮询。
+- **状态以 daemon 为准**：操作结束后 daemon 把实测结果写进 `state`。查询失败时，菜单栏显示问号，CLI 显示「未知」。`status` 的退出码 0 表示查询流程完成，判断实际状态请查看输出。其他工具改变 KEXT 后，可运行 `turboguard status` 主动查询并刷新菜单栏，通常要等一次命令轮询。
 - **事件驱动**：App 用 `DispatchSource` 监听 `state` 的写事件，空闲时零调用、不轮询。（早期版本每 2 秒跑一次 `kmutil`，实测约占 40% 单核，已废弃。）
 
 完整的重载时机：
 
 - **开机**：等 120 秒让电源管理初始化稳定，再重载 KEXT
 - **唤醒**：检测到 `kern.waketime` 变化后等 20 秒重载
-- 两个时刻都在等待结束时读取「自动禁用」开关，等待期间的切换会影响当次重载
+- 连续唤醒从最后一次有效检测重新计时。开机检查与唤醒等待重叠时，合并为一次唤醒检查。关闭自动禁用时只刷新状态。
+- 两个时刻都在等待结束时读取「自动禁用」开关。手动恢复睿频仅影响当前状态。若与定时检查在同一轮发生，后台先处理手动命令，再按开关决定是否重载。
 
 ## 前置要求
 
@@ -88,7 +89,7 @@ App / CLI ──写 cmd-<id>──> daemon 每 5s 扫信箱、执行、写 resul
 一句话安装（会请求一次管理员权限）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HearyShen/TurboGuard/main/scripts/bootstrap.sh | zsh
+(tg_bootstrap=$(/usr/bin/curl -fsSL --max-time 60 https://raw.githubusercontent.com/HearyShen/TurboGuard/main/scripts/bootstrap.sh) && [[ -n "$tg_bootstrap" ]] && /bin/zsh -c "$tg_bootstrap")
 ```
 
 bootstrap 只做一件事：下载 `turboguard` CLI 到临时目录，交给它完成安装。**不需要 git、不需要 Xcode 命令行工具，本机不留任何源码目录**。之后从 **Launchpad** 点 TurboGuard 图标即可打开菜单栏。
@@ -101,7 +102,7 @@ bootstrap 只做一件事：下载 `turboguard` CLI 到临时目录，交给它�
 ```bash
 git clone https://github.com/HearyShen/TurboGuard.git
 cd TurboGuard
-./scripts/check-paths.sh    # 静态检查：脚本里调用的系统工具路径都存在
+./scripts/check-paths.sh    # 静态检查 Swift 和 shell 源文件引用的系统工具路径
 ./scripts/build.sh          # 编译并 ad-hoc 签名，产出 build/TurboGuard.app 与 build/turboguard
 ./build/turboguard install --app ./build/TurboGuard.app  # 使用本次构建的 App（需 sudo 一次）
 ```
@@ -214,7 +215,7 @@ GitHub Release 资产：
 
 向 `main` 提 PR 或推送提交时，GitHub Actions 会运行脚本检查、单元测试、mock 集成测试和发布流程回归，并编译和验证 App 与 CLI。
 
-`main` 为受保护分支。开发分支完成本地验证和相关真机验收、通过 PR CI 并取得审批后合入。[贡献指南](CONTRIBUTING.md)
+`main` 为受保护分支。开发分支完成本地验证和相关真机验收、通过 PR CI 后合入（个人项目由所有者自审）。[贡献指南](CONTRIBUTING.md)
 
 常用脚本：
 
@@ -261,7 +262,7 @@ M 系列没有这套 Intel Turbo Boost KEXT 机制，也没有对应的 `kmutil 
 
 ## 贡献
 
-欢迎 Issue 与 PR。请先读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解分支与审批流程。
+欢迎 Issue 与 PR。请先读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解分支与发布流程。
 
 ## License
 

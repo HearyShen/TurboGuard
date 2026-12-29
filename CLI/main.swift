@@ -34,7 +34,8 @@ func say(_ s: String) { print(s) }
 func step(_ s: String) { print("\n==> \(s)") }
 func die(_ s: String) -> Never { fputs("错误: \(s)\n", stderr); exit(1) }
 
-func run(_ path: String, _ args: [String], capture: Bool = false) -> (code: Int32, out: String) {
+func run(_ path: String, _ args: [String], capture: Bool = false,
+         mergeErrors: Bool = true) -> (code: Int32, out: String) {
     let p = Process()
     p.launchPath = path
     p.arguments = args
@@ -44,7 +45,7 @@ func run(_ path: String, _ args: [String], capture: Bool = false) -> (code: Int3
         // 非捕获模式下子进程继承终端，pipe 没有写端，readDataToEndOfFile 会永久阻塞。
         let pipe = Pipe()
         p.standardOutput = pipe
-        p.standardError = pipe
+        if mergeErrors { p.standardError = pipe }
         do { try p.run() } catch { return (-1, "\(error)") }
         data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
@@ -120,10 +121,13 @@ func readConfigAuto() -> Bool? {
     return nil
 }
 
-// 生成全局唯一命令 id：毫秒时间戳 + pid 尾数（避免 App/CLI 或并发进程撞号）
+// 已存在的回执可能来自系统时钟回拨前的进程。
 func newCommandID() -> Int {
     let ms = Int(Date().timeIntervalSince1970 * 1000)
-    return ms * 1000 + Int(getpid() % 1000)
+    return TurboCore.commandID(milliseconds: ms, pid: getpid()) { id in
+        FileManager.default.fileExists(atPath: userIPC + "/cmd-\(id)") ||
+        FileManager.default.fileExists(atPath: rootIPC + "/result-\(id)")
+    }
 }
 
 // 写命令信箱（独立文件 cmd-<id>）并等待同 id 回执 result-<id>（守护进程通常 5 秒轮询一次）
@@ -146,7 +150,7 @@ func send(_ cmd: String, timeout: TimeInterval = 45) -> (ok: Bool, message: Stri
             if result.id == id { return (result.ok, result.message) }
         }
     }
-    return (false, "超时：守护进程未响应，请确认已安装并运行")
+    return (false, "超时，操作结果待确认，请先用 turboguard status 核实状态")
 }
 
 func currentKextState(daemonInstalled: Bool) -> Bool? {
@@ -161,7 +165,7 @@ func currentKextState(daemonInstalled: Bool) -> Bool? {
     // daemon 未安装或无法响应时，普通用户也可直接查询一次。
     let result = run("/usr/bin/kmutil", ["showloaded"], capture: true)
     guard result.code == 0 else { return nil }
-    return result.out.contains(kextID)
+    return TurboCore.containsExtension(kextID, in: result.out)
 }
 
 func cmdStatus() {
@@ -169,7 +173,7 @@ func cmdStatus() {
         .trimmingCharacters(in: .whitespacesAndNewlines)
     let installed = FileManager.default.fileExists(atPath: daemonPath)
     let kext = currentKextState(daemonInstalled: installed)
-    let auto = readConfigAuto()
+    let auto = readConfigAuto() ?? (installed ? true : nil)
     say("TurboGuard \(version)")
     say("  CPU:        \(cpu.isEmpty ? "未知" : cpu)")
     say("  睿频状态:   \(kext == true ? "已禁用" : kext == false ? "开启" : "未知")")
@@ -226,6 +230,14 @@ func runMaintenance(_ operation: () throws -> Void) {
 
 let args = Array(CommandLine.arguments.dropFirst())
 let cmd = args.first ?? "help"
+// 解析完成后才允许投递命令、请求授权或启动运维操作。
+if args.contains("-h") || args.contains("--help") {
+    usage()
+    exit(0)
+}
+if args.count > 1 && !["auto-disable", "install", "upgrade"].contains(cmd) {
+    die("参数错误，请运行 turboguard help 查看用法")
+}
 switch cmd {
 case "status":   cmdStatus()
 case "disable":  cmdControl("disable")
@@ -249,7 +261,7 @@ case "upgrade":
     }
 case "uninstall": runMaintenance(opUninstall)
 case "version":  say(version)
-case "help", "-h", "--help": usage()
+case "help":     usage()
 default:
     fputs("未知命令: \(cmd)\n", stderr)
     usage()

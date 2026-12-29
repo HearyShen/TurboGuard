@@ -8,6 +8,7 @@
 #   - root 产出的 state / result-<id> / config 一律写在 root 拥有、0755 的 $ROOT_SUPPORT 下，用户只读
 #   - 命令文件名 cmd-<id> 必须与内容 id 一致且为纯数字；回执按 id 隔离，避免串号与陈旧回执
 set -u
+zmodload zsh/datetime
 
 KEXT_ID="com.rugarciap.DisableTurboBoost"
 USER_HOME="__USER_HOME__"
@@ -26,6 +27,8 @@ BOOT_DELAY=120
 WAKE_DELAY=20
 POLL_INTERVAL=10
 CMD_INTERVAL=5
+COMMAND_TTL=45
+STATE_DIRTY=0
 MAX_LOAD_ATTEMPTS=6
 AUTO_DISABLE=1
 KEXT_STATE=unknown
@@ -37,11 +40,23 @@ ERRLOG_MAX_LINES=200
 ERRLOG_TRIM_THRESHOLD=240
 ERRLOG_MAX_BYTES=131072
 
-# 把日志裁剪到最近 max_lines 行 / 不超过 max_bytes；先写同目录临时文件，再 cat 原地覆盖
-# 失败时放弃裁剪（日志问题不阻塞主流程），结束后一定删除临时文件
+# 回写前保留完整副本。失败时先原地恢复，恢复也失败则留给下一次检查。
+recover_log(){
+  local f="$1" saved="$1.recover"
+  [[ -f "$saved" ]] || return 0
+  if [[ ! -s "$f" ]]; then
+    /bin/cp "$saved" "$f" || return 1
+  elif ! /usr/bin/cmp -s "$saved" "$f"; then
+    # 发生部分写入或已有新日志，两份都保留供核对。
+    return 1
+  fi
+  /bin/rm -f "$saved"
+}
+
 trim_log(){
   setopt localoptions pipefail
   local f="$1" max_lines="$2" trigger="$3" max_bytes="$4"
+  recover_log "$f" || return 1
   [[ -f "$f" ]] || return 0
   local lines bytes tmp="${f}.trim.$$" tmp2="${f}.trim2.$$"
   lines="$(/usr/bin/wc -l < "$f" 2>/dev/null || true)"
@@ -55,7 +70,7 @@ trim_log(){
     /bin/rm -f "$tmp" 2>/dev/null || true
     return 0
   fi
-  local kept
+  local kept source="$tmp"
   kept="$(/usr/bin/stat -f '%z' "$tmp" 2>/dev/null || true)"
   kept="${kept//[^0-9]/}"
   [[ -n "$kept" ]] || kept=0
@@ -65,12 +80,19 @@ trim_log(){
       /bin/rm -f "$tmp" "$tmp2"
       return 0
     fi
-    /bin/cat "$tmp2" > "$f" 2>/dev/null || true
-  else
-    /bin/cat "$tmp" > "$f" 2>/dev/null || true
+    source="$tmp2"
   fi
-  /bin/rm -f "$tmp" "$tmp2" 2>/dev/null || true
-  return 0
+  if ! /bin/mv "$source" "$f.recover"; then
+    /bin/rm -f "$tmp" "$tmp2"
+    return 1
+  fi
+  /bin/rm -f "$tmp" "$tmp2"
+  if ! /bin/cat "$f.recover" > "$f" 2>/dev/null; then
+    recover_log "$f" || true
+    /usr/bin/printf 'log trim failed: %s\n' "$f" >&2
+    return 1
+  fi
+  /bin/rm -f "$f.recover"
 }
 
 # 启动时清掉上次异常中断留下的裁剪临时文件并先修一遍已有超大日志
@@ -93,15 +115,19 @@ err(){
 
 # 只有查询成功且列表中缺少目标扩展时，才能确认已卸载。
 read_kext(){
-  local extensions
+  local extensions field
   if ! extensions="$(/usr/bin/kmutil showloaded 2>/dev/null)"; then
     KEXT_STATE=unknown
     err "kmutil showloaded failed"
-  elif [[ "$extensions" == *"$KEXT_ID"* ]]; then
-    KEXT_STATE=on
-  else
-    KEXT_STATE=off
+    return
   fi
+  KEXT_STATE=off
+  for field in ${=extensions}; do
+    if [[ "${field%%\(*}" == "$KEXT_ID" ]]; then
+      KEXT_STATE=on
+      break
+    fi
+  done
 }
 
 ensure_dirs(){
@@ -110,24 +136,40 @@ ensure_dirs(){
   /bin/chmod 0755 "$ROOT_SUPPORT" "$ROOT_IPC" 2>/dev/null || true
 }
 
-read_config(){
-  # 仅读取 root 拥有的 $CONFIG。兼容旧格式 AUTO_BOOT/AUTO_WAKE：
-  # 两者都为 1 才算开（与 CLI/Core.swift、App 的语义一致）。
-  AUTO_DISABLE=1
-  [[ -f "$CONFIG" ]] || return 0
-  local line k v old_boot=1 old_wake=1 have_d=0
-  while IFS= read -r line; do
+parse_config(){
+  local file="$1" line="" k v old_boot=1 old_wake=1 have_d=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ "$line" == *=* ]] || continue
     k="${line%%=*}"; v="${line#*=}"
     case "$k" in
       AUTO_DISABLE) AUTO_DISABLE="$v"; have_d=1 ;;
       AUTO_BOOT)    old_boot="$v" ;;
       AUTO_WAKE)    old_wake="$v" ;;
     esac
-  done < "$CONFIG"
+  done < "$file"
   if (( have_d )); then
-    [[ "$AUTO_DISABLE" == "1" ]] || AUTO_DISABLE=0
+    [[ "$AUTO_DISABLE" == 1 ]] || AUTO_DISABLE=0
   else
-    [[ "$old_boot" == "1" && "$old_wake" == "1" ]] && AUTO_DISABLE=1 || AUTO_DISABLE=0
+    [[ "$old_boot" == 1 && "$old_wake" == 1 ]] && AUTO_DISABLE=1 || AUTO_DISABLE=0
+  fi
+}
+
+valid_legacy_config(){
+  [[ -f "$LEGACY_CONFIG" && ! -L "$LEGACY_CONFIG" ]] || return 1
+  local owner size
+  owner="$(/usr/bin/stat -f '%u' "$LEGACY_CONFIG" 2>/dev/null || true)"
+  size="$(/usr/bin/stat -f '%z' "$LEGACY_CONFIG" 2>/dev/null || true)"
+  [[ "$owner" == "$USER_UID" && "$size" == <-> ]] && (( size <= 256 ))
+}
+
+read_config(){
+  AUTO_DISABLE=1
+  if [[ -f "$CONFIG" ]]; then
+    parse_config "$CONFIG"
+  elif valid_legacy_config; then
+    # 迁移写入失败时仍按旧配置执行，直至用户成功保存。
+    parse_config "$LEGACY_CONFIG"
   fi
 }
 
@@ -151,26 +193,8 @@ write_config(){
 # 只接受「属主为安装用户、非符号链接、体积很小」的普通文件，内容只解析布尔值再重写。
 migrate_legacy_config(){
   [[ -f "$CONFIG" ]] && return 0
-  [[ -f "$LEGACY_CONFIG" && ! -L "$LEGACY_CONFIG" ]] || return 0
-  local owner size
-  owner="$(/usr/bin/stat -f '%u' "$LEGACY_CONFIG" 2>/dev/null || true)"
-  size="$(/usr/bin/stat -f '%z' "$LEGACY_CONFIG" 2>/dev/null || true)"
-  [[ "$owner" == "$USER_UID" ]] || return 0
-  [[ "$size" == <-> ]] && (( size <= 256 )) || return 0
-  local line k v val=1 have_d=0 old_boot=1 old_wake=1
-  while IFS= read -r line; do
-    k="${line%%=*}"; v="${line#*=}"
-    case "$k" in
-      AUTO_DISABLE) val="$v"; have_d=1 ;;
-      AUTO_BOOT)    old_boot="$v" ;;
-      AUTO_WAKE)    old_wake="$v" ;;
-    esac
-  done < "$LEGACY_CONFIG"
-  if (( have_d )); then
-    [[ "$val" == "1" ]] && AUTO_DISABLE=1 || AUTO_DISABLE=0
-  else
-    [[ "$old_boot" == "1" && "$old_wake" == "1" ]] && AUTO_DISABLE=1 || AUTO_DISABLE=0
-  fi
+  valid_legacy_config || return 0
+  parse_config "$LEGACY_CONFIG"
   if write_config "$AUTO_DISABLE"; then
     log "migrated legacy config -> $CONFIG (AUTO_DISABLE=$AUTO_DISABLE)"
   else
@@ -180,8 +204,14 @@ migrate_legacy_config(){
 
 # 通告 KEXT 状态给菜单栏 App：原地覆盖写（保留 inode，App 的 DispatchSource 监听才持续有效）
 write_state(){
-  /usr/bin/printf 'kext=%s\n' "$KEXT_STATE" > "$STATE_FILE"
-  /bin/chmod 0644 "$STATE_FILE" 2>/dev/null || true
+  if /usr/bin/printf 'kext=%s\n' "$KEXT_STATE" > "$STATE_FILE" &&
+     /bin/chmod 0644 "$STATE_FILE" 2>/dev/null; then
+    STATE_DIRTY=0
+    return 0
+  fi
+  (( STATE_DIRTY )) || err "failed to publish state, retry on next tick"
+  STATE_DIRTY=1
+  return 1
 }
 
 refresh_state(){
@@ -207,12 +237,16 @@ wake_marker(){
     fi
   fi
   # 兜底：从 pmset 日志取最后一次 Wake/DarkWake 指纹（仅在拿不到 kern.waketime 时启用）
-  marker="$(/usr/bin/pmset -g log 2>/dev/null | /usr/bin/grep -E ' Wake | DarkWake ' | /usr/bin/tail -n 1 | /usr/bin/cksum | /usr/bin/awk '{print $1 ":" $2}' || true)"
-  /bin/echo "pmset:$marker"
+  local wake
+  wake="$(/usr/bin/pmset -g log 2>/dev/null | /usr/bin/grep -E ' Wake | DarkWake ' | /usr/bin/tail -n 1)"
+  [[ -n "$wake" ]] || return 0
+  marker="$(/usr/bin/printf '%s\n' "$wake" | /usr/bin/cksum | /usr/bin/awk '{print $1 ":" $2}')"
+  [[ -n "$marker" ]] && /bin/echo "pmset:$marker"
 }
 
 change_kext(){
-  local action="$1" expected="$2" rc=0
+  local action="$1" expected="$2" deadline="${3:-0}" rc=0
+  (( deadline == 0 || EPOCHSECONDS < deadline )) || return 1
   /usr/bin/kmutil "$action" -b "$KEXT_ID" >>"$LOG" 2>>"$ERRLOG" || rc=$?
   /bin/sleep 1
   read_kext
@@ -223,7 +257,7 @@ unload_kext(){
   read_kext
   case "$KEXT_STATE" in
     off) return 0 ;;
-    on) change_kext unload off ;;
+    on) change_kext unload off "${1:-0}" ;;
     unknown) return 1 ;;
   esac
 }
@@ -231,15 +265,16 @@ unload_kext(){
 # 卸载并重载 KEXT：这是禁用睿频的实际动作
 # 重试总耗时应控制在 20s 内（CLI/App 回执超时 45s），避免把失败误报成「守护进程未响应」
 reload_kext(){
-  local reason="$1" attempt=1
+  local reason="$1" deadline="${2:-0}" attempt=1
   log "re-disable: $reason"
-  if ! unload_kext; then
+  if ! unload_kext "$deadline"; then
     err "cannot confirm unload, state=$KEXT_STATE"
     write_state
     return 1
   fi
   while (( attempt <= MAX_LOAD_ATTEMPTS )); do
-    if change_kext load on; then
+    (( deadline == 0 || EPOCHSECONDS < deadline )) || break
+    if change_kext load on "$deadline"; then
       log "KEXT loaded (attempt $attempt)"
       write_state
       return 0
@@ -267,23 +302,24 @@ respond(){
 }
 
 purge_old_results(){
-  local rf
-  for rf in "$ROOT_IPC"/result-*(N) "$ROOT_IPC"/result.tmp.*(N); do
-    [[ -n "$(/usr/bin/find "$rf" -mmin +10 2>/dev/null || true)" ]] && /bin/rm -f "$rf" 2>/dev/null || true
-  done
+  /usr/bin/find "$ROOT_IPC" -maxdepth 1 -type f \( -name 'result-*' -o -name 'result.tmp.*' \) \
+    -mmin +10 -delete 2>/dev/null || true
 }
 
 LAST_CMD_ID=""
 
 process_cmd_file(){
-  local f="$1" base raw owner id cmd arg ok msg val
+  local f="$1" base raw owner modified deadline id cmd arg ok msg val
   # 拒绝符号链接与非普通文件（防止 root 跟随链接读系统文件、或把内容经由回执外泄）
   if [[ ! -f "$f" || -L "$f" ]]; then
     /bin/rm -f "$f" 2>/dev/null || true
     return 0
   fi
-  owner="$(/usr/bin/stat -f '%u' "$f" 2>/dev/null || true)"
-  if [[ "$owner" != "$USER_UID" ]]; then
+  local metadata
+  metadata="$(/usr/bin/stat -f '%u:%m' "$f" 2>/dev/null || true)"
+  owner="${metadata%%:*}"
+  modified="${metadata#*:}"
+  if [[ "$owner" != "$USER_UID" || "$modified" != <-> ]]; then
     /bin/rm -f "$f" 2>/dev/null || true
     return 0
   fi
@@ -306,6 +342,11 @@ process_cmd_file(){
   arg="${cmd#* }"
   cmd="${cmd%% *}"
   (( ${#cmd} <= 32 )) || return 0
+  deadline=$(( modified + COMMAND_TTL ))
+  if (( EPOCHSECONDS >= deadline )); then
+    respond "$id" false "请求已过期，请重新确认当前状态"
+    return 0
+  fi
   log "command #$id: $cmd $arg"
   read_config
   ok=true
@@ -317,10 +358,10 @@ process_cmd_file(){
       msg="kext=$KEXT_STATE auto=$AUTO_DISABLE"
       ;;
     disable|reload)
-      if reload_kext "cmd:$cmd"; then msg="睿频已禁用"; else ok=false; msg="禁用失败"; fi
+      if reload_kext "cmd:$cmd" "$deadline"; then msg="睿频已禁用"; else ok=false; msg="禁用失败"; fi
       ;;
     enable)
-      if unload_kext; then msg="睿频已恢复"; else ok=false; msg="恢复失败"; fi
+      if unload_kext "$deadline"; then msg="睿频已恢复"; else ok=false; msg="恢复失败"; fi
       write_state
       ;;
     set-auto|set-autoboot|set-autowake)
@@ -345,12 +386,16 @@ process_cmd_file(){
       ;;
     *) ok=false; msg="未知命令: $cmd" ;;
   esac
+  if (( STATE_DIRTY )); then
+    ok=false
+    msg="$msg 菜单状态同步失败"
+  fi
   respond "$id" "$ok" "$msg"
 }
 
 handle_commands(){
   local f
-  for f in "$USER_IPC"/cmd-*(N); do
+  for f in "$USER_IPC"/cmd-<->(N); do
     [[ -e "$f" || -L "$f" ]] || continue
     process_cmd_file "$f"
   done
@@ -366,55 +411,69 @@ log "daemon started"
 # 导致菜单栏 App 与 CLI status 显示"未知"。
 refresh_state
 
-BOOT_TICKS=$((BOOT_DELAY / CMD_INTERVAL))
-log "boot auto-disable check scheduled in ${BOOT_DELAY}s"
+auto_disable(){
+  local reason="$1"
+  read_config
+  if [[ "$AUTO_DISABLE" == 1 ]]; then
+    reload_kext "$reason" || true
+  else
+    log "auto-disable off, skip $reason reload"
+    refresh_state
+  fi
+}
 
+# 以经过的秒数计算截止点，处理命令和清理文件的时间也算在内。
+BOOT_FIRE=$((SECONDS + BOOT_DELAY))
+WAKE_FIRE=0
+NEXT_POLL=$((SECONDS + POLL_INTERVAL))
 LAST_WAKE="$(wake_marker)"
+log "boot auto-disable check scheduled in ${BOOT_DELAY}s"
 log "watcher active, marker=$LAST_WAKE"
 
-WAKE_TICKS=$((POLL_INTERVAL / CMD_INTERVAL))
-TICK=0
-PENDING_WAKE=0
-WAKE_FIRE=0
+check_timers(){
+  local now=$SECONDS current
+  # 到期时先采样。最后一个等待周期内又唤醒时从最新事件重新计时。
+  if (( now >= NEXT_POLL || (WAKE_FIRE && now >= WAKE_FIRE) || (BOOT_FIRE && now >= BOOT_FIRE) )); then
+    current="$(wake_marker)"
+    now=$SECONDS
+    NEXT_POLL=$((now + POLL_INTERVAL))
+    if [[ -n "$current" && "$current" != "pmset:" && "$current" != "$LAST_WAKE" ]]; then
+      # sysctl 和 pmset 表示不同。只有同一来源的两个有效标记才能判断唤醒。
+      if [[ -n "$LAST_WAKE" && "${current%%:*}" == "${LAST_WAKE%%:*}" ]]; then
+        log "wake detected: $LAST_WAKE -> $current"
+        WAKE_FIRE=$((now + WAKE_DELAY))
+      fi
+      LAST_WAKE="$current"
+    fi
+  fi
 
+  if (( BOOT_FIRE && now >= BOOT_FIRE )); then
+    BOOT_FIRE=0
+    # 唤醒等待中的任务覆盖开机检查，避免重复重载。
+    (( WAKE_FIRE )) || auto_disable boot
+  fi
+  if (( WAKE_FIRE && now >= WAKE_FIRE )); then
+    WAKE_FIRE=0
+    auto_disable wake
+  fi
+}
+
+TICK=0
 handle_commands
 while true; do
-  /bin/sleep "$CMD_INTERVAL"
+  delay=$CMD_INTERVAL
+  for fire in "$BOOT_FIRE" "$WAKE_FIRE" "$NEXT_POLL"; do
+    if (( fire && fire < SECONDS + delay )); then delay=$((fire - SECONDS)); fi
+  done
+  (( delay > 0 )) && /bin/sleep "$delay"
   TICK=$((TICK + 1))
   (( TICK % 60 == 0 )) && purge_old_results
-  # 每 30 分钟兜底检查日志上限（覆盖 launchd stdio 等绕过 log()/err() 的写入）
   (( TICK % 360 == 0 )) && maintain_logs
-
-  # 先处理本轮等待期间到达的开关命令，再决定是否执行到期的重载。
+  if (( STATE_DIRTY )); then
+    ensure_dirs
+    refresh_state
+  fi
+  # 先处理等待期间的开关命令，再决定是否执行到期动作。
   handle_commands
-  if (( TICK == BOOT_TICKS )); then
-    read_config
-    if [[ "$AUTO_DISABLE" == "1" ]]; then
-      reload_kext "boot" || true
-      LAST_WAKE="$(wake_marker)"
-    else
-      log "auto-disable off, skip boot reload"
-    fi
-  fi
-
-  if (( PENDING_WAKE == 1 && TICK >= WAKE_FIRE )); then
-    PENDING_WAKE=0
-    read_config
-    if [[ "$AUTO_DISABLE" == "1" ]]; then
-      reload_kext "wake" || true
-    else
-      log "auto-disable off, skip wake reload"
-    fi
-    LAST_WAKE="$(wake_marker)"
-  fi
-
-  if (( WAKE_TICKS > 0 && TICK % WAKE_TICKS == 0 )); then
-    CUR="$(wake_marker)"
-    if [[ -n "$CUR" && "$CUR" != "pmset:" && "$CUR" != "$LAST_WAKE" ]]; then
-      log "wake detected: $LAST_WAKE -> $CUR"
-      LAST_WAKE="$CUR"
-      PENDING_WAKE=1
-      WAKE_FIRE=$((TICK + WAKE_DELAY / CMD_INTERVAL))
-    fi
-  fi
+  check_timers
 done

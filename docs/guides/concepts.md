@@ -12,7 +12,7 @@
 
 - `status` / `disable` / `enable` / `auto-disable`：和 App 走**完全相同**的文件信箱协议——写 `cmd-<id>`、读 `result-<id>`，或读 `state`/`config`
 - `logs`：直接读日志文件
-- `install` / `upgrade` / `uninstall`：CLI 独有，**不经过 daemon**，直接用 sudo + launchctl + 文件系统 + 下载 Release 资产
+- `install` / `upgrade` / `uninstall`：由 CLI 管理安装文件和系统服务，按需使用管理员授权。安装和同版本升级还会通过信箱核对 daemon 回执
 
 所以"CLI 是 App 的命令行版"只对了一半——它还是整套软件的安装器。
 
@@ -87,7 +87,7 @@ App 启动时若还没有状态文件，会兜底查一次。CLI 主动查询时
 
 **这是"机制证据"，不是"效果证据"。**
 
-- `kmutil showloaded | grep DisableTurboBoost` 返回 1：证明 KEXT 已加载、机制已接管
+- `kmutil showloaded` 输出中出现完整标识 `com.rugarciap.DisableTurboBoost` 表示 KEXT 已加载。`grep` 匹配成功的退出码为 0，`grep -c` 输出匹配行数
 - 但睿频是否真的被压在基础频率，要看**实际 CPU 频率**
 
 历史教训：我最初把两者等同，用户追问后才明确区分。

@@ -10,7 +10,7 @@
 
 - 禁止直接 push，必须通过 Pull Request
 - PR 合并前必须通过 CI
-- PR 合并前至少需要 1 个审批（审批人：仓库所有者）
+- 本项目为个人项目：PR 由仓库所有者自行验收并合入，不使用 GitHub 审批记录（GitHub 不允许作者批准自己的 PR）
 
 开发分支直接提 PR 到 `main`，在合入前完成下列验证。
 
@@ -42,14 +42,14 @@
 
 5. **记录验收**。测试者确认通过后，在 PR 正文单独写一行 `验收通过 <SHA>`，将 `<SHA>` 替换为演练输出的 40 位候选提交号。更新代码或同步 main 后，重新验证并更新记录。纯文档等改动可说明真机测试不适用的原因。
 
-6. **合入**。最终提交的 PR CI 成功且取得审批后再合并。CI 排队、取消或失败时，等待或修复后重跑。
+6. **合入**。最终提交的 PR CI 成功后再合并（个人项目由仓库所有者自审并管理员合并）。CI 排队、取消或失败时，等待或修复后重跑。正文中的验收记录必须早于合入。发布前保留合入时的正文，后续补充说明写在评论中。
 
 ## 开发规范
 
 - **语言**：App 与 CLI 用 Swift，daemon 与脚本用 zsh。
 - **系统工具一律用绝对路径**（如 `/usr/bin/printf`、`/bin/sleep`）——macOS 没有 `/bin/printf`，这类错误曾导致 daemon 失效。`check-paths.sh` 会自动拦截。
-- **不要引入新的常驻轮询**：状态变化用文件写事件（`DispatchSource`）通知；daemon 的轮询间隔若要调整，同步更新 `Daemon/turboguard-daemon.sh` 的时间参数及其派生 tick 计算。
-- **权限最小化**：App 与 CLI 不提权；只有 daemon 操作 KEXT。CLI 的运维命令用 `sudo -S` 从 stdin 喂密码，不用交互式 sudo。
+- **不要引入新的常驻轮询**：状态变化用文件写事件（`DispatchSource`）通知；调整 `Daemon/turboguard-daemon.sh` 的轮询间隔时，同步验证开机和唤醒时序。
+- **权限最小化**：日常控制通过文件信箱交给 daemon 操作 KEXT。CLI 运维命令按需通过 `sudo -S` 授权。
 - **IPC 安全模型**：用户目录只放 `cmd-<id>` 命令文件（daemon 只读、校验属主/非符号链接/纯数字 id 后删除）；`state` / `result-<id>` / `config` 只能写在 root 拥有的 `/Library/Application Support/TurboGuard/`，daemon 绝不向用户可写目录写文件。
 - **纯逻辑单一实现**：命令解析、配置语义、版本比较放 `CLI/Core.swift`，CLI、App 与测试共用。
 - **KEXT ID 单一事实**：改动时同步 `App/Constants.swift` 的 `kextID` 与 daemon 脚本的 `KEXT_ID`。
@@ -58,8 +58,8 @@
 
 `./scripts/test.sh` 覆盖：
 
-- 所有 shell 脚本的 `zsh -n` 语法检查
-- 所有绝对路径的存在性检查
+- `scripts/`、`Daemon/`、`tests/` 下 shell 脚本的 `zsh -n` 语法检查
+- Swift 和 shell 源文件中系统工具绝对路径的存在性检查
 - 临时 Git 仓库和模拟 GitHub API 下的发布准出检查
 - 内嵌资源（daemon 模板 + plist + 版本号）与源文件的一致性
 - CLI 纯逻辑单元测试（KV 解析、配置读取、状态判断）
@@ -77,6 +77,6 @@ git pull --ff-only origin main
 ./scripts/release.sh --publish vX.Y.Z
 ```
 
-发布需要已登录的 GitHub CLI。脚本从该提交重新构建、测试并核验 Intel 产物。它核对发布 PR 的验收记录、合入前的 PR CI、同一 main 提交的 push CI，以及验收提交和 main 的文件树。检查全部通过后才创建远端 tag，并上传本次核验的三个资产。
+发布需要已登录的 GitHub CLI。脚本从该提交重新构建、测试并核验 Intel 产物。它核对合入前的验收记录与正文编辑时间、macOS 作业完成时间、同一 main 提交的 push CI，以及验收提交和 main 的文件树（个人项目不要求 GitHub 审批记录）。检查全部通过后才创建远端 tag，并上传本次核验的三个资产。
 
 如果中断时只有指向同一提交的 tag，可以重跑。发现已有 Release 或草稿时脚本会停止，请先检查上传状态。正式版需要修复时走新版本 PR。发布后做[公开分发回归](docs/reference/testing.md#发布后回归)。

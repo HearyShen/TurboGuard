@@ -8,7 +8,7 @@ enum TurboCore {
     /// 解析 key=value 行，忽略无等号的行；同名 key 后者覆盖前者。
     static func parseKV(_ text: String) -> [String: String] {
         var result: [String: String] = [:]
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             // 保留空值：omittingEmptySubsequences: false 让 "message=" 也能解析出空字符串
             let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             if parts.count == 2 {
@@ -25,10 +25,20 @@ enum TurboCore {
     static func autoDisable(fromConfig text: String) -> Bool? {
         let kv = parseKV(text)
         if let v = kv["AUTO_DISABLE"] { return v == "1" }
-        if let boot = kv["AUTO_BOOT"], let wake = kv["AUTO_WAKE"] {
-            return boot == "1" && wake == "1"
-        }
-        return nil
+        guard kv["AUTO_BOOT"] != nil || kv["AUTO_WAKE"] != nil else { return nil }
+        return (kv["AUTO_BOOT"] ?? "1") == "1" && (kv["AUTO_WAKE"] ?? "1") == "1"
+    }
+
+    static func containsExtension(_ identifier: String, in listing: String) -> Bool {
+        listing.split { $0.isWhitespace || $0 == "(" }.contains { $0 == identifier }
+    }
+
+    // 毫秒和完整 PID 保持数字协议，避开仍有请求或回执的编号。
+    static func commandID(milliseconds: Int, pid: Int32, after previous: Int = 0,
+                          occupied: (Int) -> Bool) -> Int {
+        var id = max(milliseconds * 1_000_000 + Int(pid), previous + 1)
+        while occupied(id) { id += 1 }
+        return id
     }
 
     /// 从 state 文本判断 KEXT 是否已加载（即睿频是否被禁用）。
@@ -69,7 +79,9 @@ enum TurboCore {
     /// Release 资产和菜单确认的版本使用完整的三段版本号。
     static func releaseVersion(_ text: String) -> String? {
         guard let parsed = parseVersion(text), parsed.parts.count == 3 else { return nil }
-        return parsed.value
+        // 发布标签使用规范的三段十进制数字，避免字符串等值与数值等值走不同分支。
+        let canonical = parsed.parts.map(String.init).joined(separator: ".")
+        return parsed.value == canonical ? canonical : nil
     }
 
     /// 逐段比较，兼容旧的短版本号。

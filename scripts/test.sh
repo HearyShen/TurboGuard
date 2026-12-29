@@ -10,15 +10,14 @@ fail(){ printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 section(){ printf '\n==> %s\n' "$*"; }
 
 section "1/5 shell 脚本语法检查"
-for f in scripts/*.sh Daemon/turboguard-daemon.sh; do
-  [[ "$f" == "scripts/test.sh" ]] && continue
-  zsh -n "$f" || fail "语法错误: $f"
+for f in scripts/*.sh tests/*.sh Daemon/*.sh; do
+  /bin/zsh -n "$f" || fail "语法错误: $f"
 done
-pass "所有 shell 脚本语法正确"
+pass "scripts、tests 和 Daemon 的 shell 脚本语法正确"
 
 section "2/5 绝对路径存在性检查"
 ./scripts/check-paths.sh || fail "存在无效的绝对路径"
-pass "所有绝对路径有效"
+pass "Swift 和 shell 源文件引用的系统工具路径有效"
 
 /bin/zsh tests/release.sh || fail "发布流程回归测试失败"
 pass "离线演练、发布拦截、首次发布与同提交重试通过"
@@ -65,6 +64,8 @@ pass "单测全部通过"
 
 /bin/zsh tests/install.sh || fail "安装与升级回归测试失败"
 pass "首次安装、本地 App 版本校验、升级中断回滚与重试通过"
+/bin/zsh tests/menu.sh || fail "菜单状态与升级脚本回归失败"
+pass "菜单文件监听、命令目录重建和升级后启动结果正确"
 
 section "5/5 mock daemon 命令通道、旧配置迁移与安全回归测试"
 mkdir -p "$TMP/bin" "$TMP/home/Library/Application Support/TurboGuard/ipc" "$TMP/root"
@@ -182,6 +183,13 @@ if [[ -L "$USER_IPC/cmd-8" ]]; then fail "符号链接命令未被清理"; fi
 if [[ -e "$ROOT_IPC/result-8" ]]; then fail "符号链接命令不应被执行"; fi
 if [[ "$(cat "$TMP/secret")" != $'id=8\ncmd=status' ]]; then fail "符号链接目标被改动"; fi
 
+printf 'AUTO_DISABLE=0' > "$ROOT_SUPPORT/config"
+send_expect "status" "auto=0"
+printf 'AUTO_DISABLE=1\r\n' > "$ROOT_SUPPORT/config"
+send_expect "status" "auto=1"
+printf 'AUTO_WAKE=0' > "$ROOT_SUPPORT/config"
+send_expect "status" "auto=0"
+
 # 6) root 目录下的旧格式配置（daemon 每条命令前重新读取）按 AND 语义
 printf 'AUTO_BOOT=1\nAUTO_WAKE=0\n' > "$ROOT_SUPPORT/config"
 send_expect "status" "auto=0"
@@ -294,11 +302,12 @@ pass "开机时按等待结束时的开关决定是否重载"
 
 # 只执行到期的这一轮，在 sleep 的位置投递命令，避免依赖机器速度。
 /usr/bin/sed -e 's/^while true; do$/for tick in 1; do/' \
-  -e 's|^  /bin/sleep "\$CMD_INTERVAL"$|  /bin/mv "$request" "$USER_IPC/cmd-901"|' \
+  -e 's/^BOOT_FIRE=.*/BOOT_FIRE=1/' -e 's/now=\$SECONDS/now=1/g' \
+  -e 's|^  (( delay > 0 )).*|  /bin/mv "$request" "$USER_IPC/cmd-901"|' \
   "$TMP/boot.sh" > "$TMP/deadline.sh"
 /usr/bin/grep -q '^for tick in 1; do$' "$TMP/deadline.sh" || fail "未能限制测试循环"
-/usr/bin/sed -e 's/^BOOT_DELAY=1$/BOOT_DELAY=99999/' \
-  -e 's/^PENDING_WAKE=0$/PENDING_WAKE=1/' -e 's/^WAKE_FIRE=0$/WAKE_FIRE=1/' \
+/usr/bin/sed -e 's/^BOOT_FIRE=1$/BOOT_FIRE=99999/' \
+  -e 's/^WAKE_FIRE=0$/WAKE_FIRE=1/' \
   "$TMP/deadline.sh" > "$TMP/wake.sh"
 for timer in boot wake; do
   script="$TMP/deadline.sh"
@@ -316,5 +325,7 @@ for timer in boot wake; do
   done
 done
 pass "开机和唤醒最后一轮的开关命令在自动重载前生效"
+/bin/zsh tests/daemon.sh "$TMP" || fail "daemon 异常恢复或定时测试失败"
+pass "过期命令、迁移与同步失败、唤醒重叠和日志回写恢复正确"
 
 printf '\n所有测试通过 ✓\n'

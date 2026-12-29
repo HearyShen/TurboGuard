@@ -65,6 +65,22 @@ check("autoDisable 无关配置返回 nil") {
     TurboCore.autoDisable(fromConfig: "FOO=1\n") == nil
 }
 
+check("autoDisable 处理 CRLF、无换行和单独的旧键") {
+    TurboCore.autoDisable(fromConfig: "AUTO_DISABLE=1\r\n") == true &&
+    TurboCore.autoDisable(fromConfig: "AUTO_DISABLE=0") == false &&
+    TurboCore.autoDisable(fromConfig: "AUTO_WAKE=0\n") == false
+}
+check("扩展名称精确匹配") {
+    TurboCore.containsExtension("target.name", in: " 123 target.name (1.0)") &&
+    !TurboCore.containsExtension("target.name", in: " 123 target.nameHelper (1.0)")
+}
+check("命令编号包含完整 PID 并避开旧回执") {
+    let first = TurboCore.commandID(milliseconds: 123, pid: 99) { _ in false }
+    let second = TurboCore.commandID(milliseconds: 123, pid: 1099) { _ in false }
+    let next = TurboCore.commandID(milliseconds: 123, pid: 99) { $0 == first }
+    return first != second && next > first
+}
+
 // kextLoaded
 check("kextLoaded on") {
     TurboCore.kextLoaded(fromState: "kext=on\n") == true
@@ -117,6 +133,10 @@ check("releaseVersion 拒绝缺段、多段、非数字、负数和溢出") {
      "1.2.3v", "1.2.-3", "+1.2.3", "1.2.3\n4", "1.2.99999999999999999999"].allSatisfy {
         TurboCore.releaseVersion($0) == nil
     }
+}
+check("releaseVersion 拒绝前导零并接受单个零") {
+    TurboCore.releaseVersion("1.1.013") == nil &&
+    TurboCore.releaseVersion("0.1.0\r\n") == "0.1.0"
 }
 check("isRemoteNewer 远端格式错误时拒绝升级") {
     !TurboCore.isRemoteNewer("2.error.0", than: "1.1.8")

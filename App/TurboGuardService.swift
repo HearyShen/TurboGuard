@@ -22,7 +22,6 @@ final class TurboGuardService: ObservableObject {
 
     private var lastCommandID = 0
     private var stateSource: DispatchSourceFileSystemObject?
-    private var stateFD: Int32 = -1
     private var isCheckingUpdate = false
     private var backgroundCheck: Task<Void, Never>?
 
@@ -39,6 +38,15 @@ final class TurboGuardService: ObservableObject {
         ensureDirs()
         state.cpu = Self.cpu()
         refresh()
+        if !FileManager.default.fileExists(atPath: Constants.stateFile) {
+            // 只在初次缺文件时查一次。慢查询结束前 daemon 可能已发布更新。
+            Task { [weak self] in
+                let value = await Task.detached(priority: .utility) { Self.kextLoaded() }.value
+                if !FileManager.default.fileExists(atPath: Constants.stateFile) {
+                    self?.state.kextLoaded = value
+                }
+            }
+        }
         watchStateFile()
         loadCachedUpdate()
         cleanupStaleUpgradeScripts()
@@ -47,7 +55,6 @@ final class TurboGuardService: ObservableObject {
 
     deinit {
         stateSource?.cancel()
-        if stateFD >= 0 { close(stateFD) }
     }
 
     private func ensureDirs() {
@@ -57,52 +64,59 @@ final class TurboGuardService: ObservableObject {
     // 事件驱动：daemon 每次重载 KEXT 后原地覆盖写 root 目录下的 state，这里收到写事件才刷新
     // 取代原来的 2 秒 Timer 轮询（那会每 2 秒跑一次 kmutil，实测约 40% 单核）
     private func watchStateFile() {
-        stateFD = open(Constants.stateFile, O_EVTONLY)
-        guard stateFD >= 0 else {
-            // state 在 root 目录、由 daemon 创建；尚未创建（如 daemon 还没启动）时低频重试
-            Task { @MainActor in
+        let fd = open(Constants.stateFile, O_EVTONLY)
+        guard fd >= 0 else {
+            Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                self.watchStateFile()
+                self?.watchStateFile()
             }
             return
         }
+        let invalidated: DispatchSource.FileSystemEvent = [.delete, .rename, .revoke]
         let src = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: stateFD,
-            eventMask: [.write, .extend],
+            fileDescriptor: fd,
+            eventMask: invalidated.union([.write, .extend]),
             queue: .main
         )
-        let readSnapshot: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor in self?.refresh() }
+        src.setCancelHandler { close(fd) }
+        // 监听绑定的是文件本身。文件被替换时重新打开，注册后再次读取最新快照。
+        src.setRegistrationHandler { [weak self] in
+            MainActor.assumeIsolated { self?.refresh() }
         }
-        // 初次读取和监听生效之间可能发生写入，尤其是等待 daemon 创建文件时。
-        src.setRegistrationHandler(handler: readSnapshot)
-        src.setEventHandler(handler: readSnapshot)
-        src.resume()
+        src.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let source = self.stateSource else { return }
+                if !source.data.isDisjoint(with: invalidated) {
+                    source.cancel()
+                    self.stateSource = nil
+                    self.watchStateFile()
+                }
+                self.refresh()
+            }
+        }
         stateSource = src
+        src.resume()
     }
 
     func refresh() {
         var s = state
         s.kextLoaded = Self.readState()
-        if let auto = Self.readConfig() {
-            s.autoDisable = auto
-        }
+        s.autoDisable = Self.readConfig() ?? true
         state = s
     }
 
-    // 文件尚未创建时才兜底，daemon 明确写出的 unknown 直接显示为未知。
+    // daemon 明确写出的 unknown 直接显示为未知。
     static func readState() -> Bool? {
         guard let text = try? String(contentsOfFile: Constants.stateFile, encoding: .utf8) else {
-            return kextLoaded()
+            return nil
         }
         return TurboCore.kextLoaded(fromState: text)
     }
 
     // 优先读 root 配置，兼容旧版仍留在用户目录的 config
     static func readConfig() -> Bool? {
-        if let s = try? String(contentsOfFile: Constants.configFile, encoding: .utf8),
-           let auto = TurboCore.autoDisable(fromConfig: s) {
-            return auto
+        if let s = try? String(contentsOfFile: Constants.configFile, encoding: .utf8) {
+            return TurboCore.autoDisable(fromConfig: s)
         }
         if let s = try? String(contentsOfFile: Constants.legacyConfigFile, encoding: .utf8) {
             return TurboCore.autoDisable(fromConfig: s)
@@ -111,7 +125,7 @@ final class TurboGuardService: ObservableObject {
     }
 
     // 仅首次兜底：免 root 的 kmutil showloaded，普通用户可读
-    static func kextLoaded() -> Bool? {
+    nonisolated static func kextLoaded() -> Bool? {
         let task = Process()
         task.launchPath = "/usr/bin/kmutil"
         task.arguments = ["showloaded"]
@@ -122,7 +136,7 @@ final class TurboGuardService: ObservableObject {
         task.waitUntilExit()
         guard task.terminationStatus == 0 else { return nil }
         let out = String(data: data, encoding: .utf8) ?? ""
-        return out.contains(Constants.kextID)
+        return TurboCore.containsExtension(Constants.kextID, in: out)
     }
 
     static func cpu() -> String {
@@ -138,15 +152,19 @@ final class TurboGuardService: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    // 与 CLI 相同的 id 生成：毫秒时间戳 + pid 尾数，进程重启也不会与旧命令/旧回执撞号
+    // 保持本进程内递增，同时避免复用磁盘上的旧回执。
     private func newCommandID() -> Int {
         let ms = Int(Date().timeIntervalSince1970 * 1000)
-        let id = ms * 1000 + Int(getpid() % 1000)
-        lastCommandID = max(id, lastCommandID + 1)
+        lastCommandID = TurboCore.commandID(milliseconds: ms, pid: getpid(), after: lastCommandID) { id in
+            FileManager.default.fileExists(atPath: Constants.ipcDir + "/cmd-\(id)") ||
+            FileManager.default.fileExists(atPath: Constants.rootIPC + "/result-\(id)")
+        }
         return lastCommandID
     }
 
     func send(_ cmd: String) async {
+        guard !busy else { return }
+        ensureDirs()
         busy = true
         lastMessage = ""   // 新操作开始时清掉上一次的错误提示
         defer { busy = false }
@@ -176,7 +194,7 @@ final class TurboGuardService: ObservableObject {
                 }
             }
         }
-        lastMessage = "超时：守护进程未响应，请确认已安装并运行"
+        lastMessage = "超时，操作结果待确认，请先用 turboguard status 核实状态"
         refresh()
     }
 
@@ -225,6 +243,8 @@ final class TurboGuardService: ObservableObject {
         defer { isCheckingUpdate = false }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
         guard let remote = await Self.fetchLatestVersion() else {
+            availableUpdate = nil
+            UserDefaults.standard.removeObject(forKey: Self.latestVersionKey)
             showAlert(title: "无法检查更新", message: "请检查网络连接后重试。")
             return
         }
@@ -285,10 +305,8 @@ final class TurboGuardService: ObservableObject {
 
     // 一键升级：生成一次性 .command 脚本交给 Terminal 执行已安装的 CLI upgrade，
     // App 不接触 sudo/密码；脚本退出时自删，成功则重新打开新版 App。
-    private func startTerminalUpgrade(version: String) {
-        let scriptURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("turboguard-upgrade-\(UUID().uuidString).command")
-        let script = """
+    static func upgradeScript(version: String) -> String {
+        """
         #!/bin/zsh
         trap '/bin/rm -f -- "$0"' EXIT
         if [[ ! -x \(Constants.cliPath) ]] || ! \(Constants.cliPath) help | /usr/bin/grep -q -- '--expect-version'; then
@@ -301,7 +319,11 @@ final class TurboGuardService: ObservableObject {
         \(Constants.cliPath) upgrade --expect-version "\(version)"
         rc=$?
         if [[ $rc -eq 0 && "$(\(Constants.cliPath) version)" == "\(version)" ]]; then
-          /usr/bin/open -a "/Applications/TurboGuard.app"
+          if ! /usr/bin/open -a "/Applications/TurboGuard.app"; then
+            /bin/echo "已安装 \(version)，请从「应用程序」手动打开 TurboGuard。"
+            read -k 1 "?按任意键关闭…"
+            exit 1
+          fi
         else
           /bin/echo "未能确认已安装 \(version)，请重新检查更新。"
           read -k 1 "?按任意键关闭…"
@@ -309,6 +331,12 @@ final class TurboGuardService: ObservableObject {
         fi
         exit $rc
         """
+    }
+
+    private func startTerminalUpgrade(version: String) {
+        let scriptURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("turboguard-upgrade-\(UUID().uuidString).command")
+        let script = Self.upgradeScript(version: version)
         do {
             try script.write(to: scriptURL, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
@@ -316,7 +344,10 @@ final class TurboGuardService: ObservableObject {
             showAlert(title: "无法启动升级", message: "创建升级脚本失败：\(error.localizedDescription)")
             return
         }
-        NSWorkspace.shared.open(scriptURL)
+        if !NSWorkspace.shared.open(scriptURL) {
+            try? FileManager.default.removeItem(at: scriptURL)
+            showAlert(title: "无法打开终端", message: "请在终端运行 turboguard upgrade --expect-version \(version)。")
+        }
     }
 
     // 清理上次生成后未被终端删除（例如弹窗后直接退出）的一次性升级脚本
