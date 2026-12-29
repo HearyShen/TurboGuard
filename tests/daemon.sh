@@ -23,7 +23,10 @@ read_config
 
 # 用文件时间模拟客户端退出后遗留的命令。过期命令没有产生扩展操作。
 : > "$trial/kmutil.calls"
-printf 'id=920\ncmd=disable\n' > "$USER_IPC/cmd-920"
+printf 'id=920\ncmd=disable\n' > "$USER_IPC/cmd-920.sb-partial"
+handle_commands
+[[ -f "$USER_IPC/cmd-920.sb-partial" && ! -f "$ROOT_IPC/result-920" ]]
+/bin/mv "$USER_IPC/cmd-920.sb-partial" "$USER_IPC/cmd-920"
 /usr/bin/touch -t 200001010000 "$USER_IPC/cmd-920"
 handle_commands
 /usr/bin/grep -q '已过期' "$ROOT_IPC/result-920"

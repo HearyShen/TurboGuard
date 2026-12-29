@@ -112,7 +112,8 @@ respond_to_status(){
   local request id
   while [[ -d "$trial" ]]; do
     if [[ -f "$trial/running" ]]; then
-      for request in "$requests"/cmd-*(N); do
+      # 与 daemon 相同，只读取原子写入完成后的数字文件名。
+      for request in "$requests"/cmd-<->(N); do
         /usr/bin/grep -qx 'cmd=status' "$request" || continue
         id="${request##*cmd-}"
         /bin/rm -f "$request"
