@@ -14,9 +14,9 @@ def pr_run_at_merge(repo, runs, merged_at):
     # 同一次运行重跑后，GitHub 的默认记录指向最新 attempt。
     candidates = []
     for run in runs:
-        while run["run_started_at"] > merged_at and run["run_attempt"] > 1:
+        while (not run.get("run_started_at") or run["run_started_at"] > merged_at) and run["run_attempt"] > 1:
             run = api(repo, f"actions/runs/{run['id']}/attempts/{run['run_attempt'] - 1}")
-        if run["run_started_at"] <= merged_at:
+        if run.get("run_started_at") and run["run_started_at"] <= merged_at:
             candidates.append(run)
     if not candidates:
         sys.exit("找不到合入前的 PR CI 记录")
