@@ -8,11 +8,13 @@
 
 在开发分支执行。脚本本地构建、打包并运行自动化测试，解包检查签名、架构和版本，再运行 CLI 的 `version` 和 `help`。可以离线重复执行，无需管理员权限和 GitHub 登录。
 
-成功后，`build/candidate/` 包含 CLI、App 压缩包、`latest-version` 和从压缩包解出的 App。工作区干净时会打印候选提交号。改了代码就重新演练，用新产物复测。
+成功后，`build/candidate/` 包含 CLI、App 压缩包、`latest-version` 和从压缩包解出的 App。从干净工作区启动时，脚本使用 HEAD 的独立快照构建并测试。提交与工作区核对通过后，会打印候选提交号并写入 `build/candidate/verified-commit`。开发中的改动可以演练，记录验收前需要提交并重新演练。每次开始演练都会清理旧候选。
 
 ## 自动化测试
 
 `./scripts/test.sh` 由本地演练和 CI 共用，可单独运行。
+
+CI 排队和执行用时看不同的记录。`timeout-minutes` 限制分配到 runner 后的执行时间。作业取消时，先查看 runner、已执行步骤和 GitHub 注释。若 runner 为空、执行 0 步并提示容量不足，等待资源恢复后重跑同一提交。
 
 1. **shell 脚本语法**：所有 `*.sh` 与 daemon 脚本跑 `zsh -n`
 2. **脚本检查**：`check-paths.sh` 检查系统工具路径，`tests/release.sh` 在临时仓库用模拟 GitHub API 验证发布流程
@@ -85,7 +87,7 @@ fi
 
 ## 发布后回归
 
-通过公开分发入口复测。将结果记录在发布 PR 中。
+通过公开分发入口复测。将结果写在发布 PR 的评论中，保留合入前的验收正文。
 
 - [ ] 从 Release 下载三个资产，核对 tag、版本和签名
 - [ ] 全新安装时，`bootstrap.sh` 完成下载和安装，CLI、菜单栏 App 和服务正常

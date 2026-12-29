@@ -7,6 +7,18 @@ ROOT="${0:A:h:h}"
 REPO="HearyShen/TurboGuard"
 cd "$ROOT"
 
+# 每次新的演练先撤下旧候选，构建失败也不会留下旧的验收入口。
+if [[ "${1:---dry-run}" == --dry-run && $# -le 1 ]]; then
+  /bin/mkdir -p build
+  zmodload zsh/system
+  : >> build/.candidate.lock
+  zsystem flock -t 0 -f candidate_fd build/.candidate.lock || {
+    echo "另一场本地演练正在使用本目录" >&2
+    exit 1
+  }
+  /bin/rm -rf build/candidate
+fi
+
 say(){ printf '\n==> %s\n' "$*"; }
 die(){ printf '\n错误: %s\n' "$*" >&2; exit 1; }
 
@@ -74,14 +86,26 @@ NOTES
   exit 0
 fi
 
-commit="$(/usr/bin/git rev-parse --verify HEAD 2>/dev/null || true)"
+stage="$(/usr/bin/mktemp -d)"
+trap '/bin/rm -rf "$stage"' EXIT
+WORK="$stage/candidate"
+/bin/mkdir "$WORK"
+commit=""
+# 干净工作区用同一快照编译、打包、测试。开发中的改动仍可演练。
+if [[ "$(/usr/bin/git rev-parse --show-toplevel 2>/dev/null || true)" == "$ROOT" ]]; then
+  changes="$(/usr/bin/git status --porcelain --untracked-files=all)"
+  if [[ -z "$changes" ]]; then
+    commit="$(/usr/bin/git rev-parse --verify HEAD)"
+    /bin/mkdir "$stage/source"
+    /usr/bin/git archive "$commit" | /usr/bin/tar -x -C "$stage/source"
+    cd "$stage/source"
+  fi
+fi
 say "编译 App + CLI（含静态检查）"
 ./scripts/check-paths.sh
 ./scripts/build.sh --release
 
 say "准备发布资产"
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
 cp build/release/turboguard "$WORK/turboguard"
 # App 单独打包，CLI install 解压后复制到 /Applications
 tar -czf "$WORK/TurboGuard.app.tar.gz" -C build/release TurboGuard.app
@@ -111,14 +135,25 @@ fi
 help_text="$("$cli" help)"
 [[ "$help_text" == *auto-disable* && "$help_text" == *uninstall* ]] || die "CLI 帮助缺少必要命令"
 
-/bin/rm -rf build/candidate
+if [[ -n "$commit" ]]; then
+  /usr/bin/git -C "$ROOT" show "${commit}:CLI/Embedded.swift" | /usr/bin/cmp -s - CLI/Embedded.swift || die "请提交重新生成的 CLI/Embedded.swift"
+  # 保留本机开发、Intel 构建和演练入口的既有输出位置。
+  /bin/mkdir -p "$ROOT/build/release"
+  for output in build/{,release/}{turboguard,TurboGuard.app}; do
+    [[ -e "$output" ]] || continue
+    /bin/rm -rf "$ROOT/$output"
+    /bin/mv "$output" "$ROOT/$output"
+  done
+  cd "$ROOT"
+  changes="$(/usr/bin/git status --porcelain --untracked-files=all)"
+  if [[ "$(/usr/bin/git rev-parse HEAD)" == "$commit" && -z "$changes" ]]; then
+    echo "$commit" > "$WORK/verified-commit"
+  fi
+fi
 /bin/mv "$WORK" build/candidate
 say "离线验证通过 $TAG ($arch)，本地候选包位于 build/candidate/"
-if [[ -n "$commit" ]]; then
-  changes="$(/usr/bin/git status --porcelain)"
-  if [[ "$(/usr/bin/git rev-parse HEAD)" == "$commit" && -z "$changes" ]]; then
-    echo "候选提交 $commit"
-  else
-    echo "请在提交改动后重新验证，记录最终候选提交。"
-  fi
+if [[ -f build/candidate/verified-commit ]]; then
+  echo "候选提交 $commit"
+elif [[ -n "$commit" || -e .git ]]; then
+  echo "请在提交改动后重新验证，记录最终候选提交。"
 fi
