@@ -291,7 +291,7 @@ func opUpgrade(expectedVersion: String? = nil) throws {
     defer { try? FileManager.default.removeItem(atPath: tmpCheck) }
     var requestedVersion: String?
     let check = run("/usr/bin/curl", ["-sSL", "--max-time", "15", "--write-out", "%{http_code}",
-                                     latestVersionURL, "-o", tmpCheck], capture: true)
+                                     latestVersionURL, "-o", tmpCheck], capture: true, mergeErrors: false)
     if check.code == 0 && check.out == "200" {
         guard let text = try? String(contentsOfFile: tmpCheck, encoding: .utf8),
               let latest = TurboCore.releaseVersion(text) else {
