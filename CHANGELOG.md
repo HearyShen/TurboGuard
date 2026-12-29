@@ -13,7 +13,7 @@
 - 检查更新：手动检查重新请求远端并取消、忽略迟到的启动检查；升级通过 `upgrade --expect-version X.Y.Z` 核对用户确认的目标版本，版本变化时提示重新检查；终端脚本仅在 CLI 成功且实际版本一致时重开 App（#27）
 - `latest-version` 为空、格式错误或请求失败时 `upgrade` 报错退出（旧 Release 缺少该文件且未指定目标时仍兼容）；App 与 CLI 共用三段发布版本校验，下载的 CLI 版本同样校验（#28）
 - 日志按字节裁剪时跳过开头不完整的 UTF-8 续字节；`turboguard logs` 对不完整内容按替换字符解码显示，并区分空文件与读取失败（#29）
-- CI 作业超时从 15 分钟调整为 25 分钟，容纳完整回归在 macOS runner 上的耗时
+- CI 作业超时从 15 分钟调整为 25 分钟。该版本的两次取消均发生在等待分配 macOS runner 时。[PR 作业](https://github.com/HearyShen/TurboGuard/actions/runs/52330464811/job/161847922769) · [main 作业](https://github.com/HearyShen/TurboGuard/actions/runs/52337174469/job/161870904733)
 
 ## [1.1.12] - 2026-12-26
 
