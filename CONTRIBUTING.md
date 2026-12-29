@@ -48,7 +48,7 @@
 
 - **语言**：App 与 CLI 用 Swift，daemon 与脚本用 zsh。
 - **系统工具一律用绝对路径**（如 `/usr/bin/printf`、`/bin/sleep`）——macOS 没有 `/bin/printf`，这类错误曾导致 daemon 失效。`check-paths.sh` 会自动拦截。
-- **不要引入新的常驻轮询**：状态变化用文件写事件（`DispatchSource`）通知；daemon 的轮询间隔若要调整，同步更新 `Daemon/turboguard-daemon.sh` 的时间参数及其派生 tick 计算。
+- **不要引入新的常驻轮询**：状态变化用文件写事件（`DispatchSource`）通知；调整 `Daemon/turboguard-daemon.sh` 的轮询间隔时，同步验证开机和唤醒时序。
 - **权限最小化**：日常控制通过文件信箱交给 daemon 操作 KEXT。CLI 运维命令按需通过 `sudo -S` 授权。
 - **IPC 安全模型**：用户目录只放 `cmd-<id>` 命令文件（daemon 只读、校验属主/非符号链接/纯数字 id 后删除）；`state` / `result-<id>` / `config` 只能写在 root 拥有的 `/Library/Application Support/TurboGuard/`，daemon 绝不向用户可写目录写文件。
 - **纯逻辑单一实现**：命令解析、配置语义、版本比较放 `CLI/Core.swift`，CLI、App 与测试共用。
