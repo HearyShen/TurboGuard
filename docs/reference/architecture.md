@@ -29,7 +29,7 @@
 **踩过的坑**（[troubleshooting.md](troubleshooting.md) 详述）：早期 App 每 2 秒跑一次 `kmutil showloaded` 查状态，实测**约占 40% 单核**——`kmutil` 是枚举全部 KEXT 的重命令，不是轻量调用。
 
 **方案**：
-- daemon 是操作 KEXT 的人，它最清楚状态。每次操作后用 `kmutil` 校验，把结果（`kext=on/off`）写进 `state` 文件
+- daemon 是操作 KEXT 的人，它最清楚状态。每次操作后用 `kmutil` 校验，把结果（`kext=on/off/unknown`，查询失败时为 `unknown`）写进 `state` 文件
 - App 用 `DispatchSource` 监听 `state` 的写事件，收到才刷新图标；运行时零系统调用
 - 只有 App 首次启动、state 为空时才兜底查一次 kmutil
 

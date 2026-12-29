@@ -33,7 +33,7 @@ Intel 睿频用功耗和发热换取有限的性能提升。在 MacBook 的轻�
 - **轻量**：App 空闲零 CPU；daemon 常驻约 0.15% 单核；CLI 是短命进程，无常驻开销
 - **日志自管理**：daemon 写入前原地裁剪，主日志约保留最近 500 行 / 256 KiB、错误日志 200 行 / 128 KiB，无归档、无系统轮转配置
 - **一句话安装**：不需要 git、不需要 Xcode，本机不留源码目录
-- **权限隔离**：App 与 CLI 全程不提权，只有 root daemon 碰内核；daemon 只读用户投递的命令、只写 root 独有的运行目录，不跟随符号链接
+- **权限隔离**：App 和 CLI 日常控制由 root daemon 操作 KEXT，CLI 安装、升级与卸载按需请求管理员授权；daemon 只读用户投递的命令、只写 root 独有的运行目录，不跟随符号链接
 
 ## 工作原理
 
@@ -101,7 +101,7 @@ bootstrap 只做一件事：下载 `turboguard` CLI 到临时目录，交给它�
 ```bash
 git clone https://github.com/HearyShen/TurboGuard.git
 cd TurboGuard
-./scripts/check-paths.sh    # 静态检查：脚本里调用的系统工具路径都存在
+./scripts/check-paths.sh    # 静态检查 Swift 和 shell 源文件引用的系统工具路径
 ./scripts/build.sh          # 编译并 ad-hoc 签名，产出 build/TurboGuard.app 与 build/turboguard
 ./build/turboguard install --app ./build/TurboGuard.app  # 使用本次构建的 App（需 sudo 一次）
 ```
