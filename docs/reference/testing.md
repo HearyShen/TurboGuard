@@ -14,8 +14,8 @@
 
 `./scripts/test.sh` 由本地演练和 CI 共用，可单独运行。
 
-1. **shell 脚本语法**：所有 `*.sh` 与 daemon 脚本跑 `zsh -n`
-2. **脚本检查**：`check-paths.sh` 检查系统工具路径，`tests/release.sh` 在临时仓库用模拟 GitHub API 验证发布流程
+1. **shell 脚本语法**：`scripts/`、`Daemon/`、`tests/` 下的 shell 脚本跑 `zsh -n`
+2. **脚本检查**：`check-paths.sh` 检查 Swift 和 shell 源文件中的系统工具路径，`tests/release.sh` 在临时仓库用模拟 GitHub API 验证发布流程
 3. **内嵌资源一致性**：base64 解码 `CLI/Embedded.swift`，与 `VERSION`、daemon 脚本、plist 逐字节比对
 4. **单元测试**：`tests/main.swift`，不依赖 XCTest，直接编译运行
 5. **集成测试**：mock kmutil + 缩短延时的 daemon，验证命令往返、KEXT 状态、state/config 持久化、旧配置迁移、非法 id / 符号链接防护

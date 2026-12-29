@@ -1,10 +1,11 @@
 #!/bin/zsh
-# 静态检查：扫描脚本中调用的绝对路径，确认它们在本机存在
+# 扫描 Swift 和 shell 源文件中引用的系统工具，确认它们在本机存在
 # 防止把 /usr/bin/printf 误写成 /bin/printf 这类错误（macOS 上 /bin/printf 不存在）
 set -uo pipefail
 
 ROOT="${0:A:h:h}"
-files=("$ROOT/Daemon/turboguard-daemon.sh")
+files=("$ROOT"/Daemon/*.sh "$ROOT"/tests/*.sh "$ROOT"/scripts/*.swift
+       "$ROOT"/App/*.swift "$ROOT"/CLI/*.swift)
 me="$(/usr/bin/basename "$0")"
 for f in "$ROOT"/scripts/*.sh; do
   [[ "$(/usr/bin/basename "$f")" == "$me" ]] || files+=("$f")   # 排除自身

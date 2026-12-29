@@ -10,15 +10,14 @@ fail(){ printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 section(){ printf '\n==> %s\n' "$*"; }
 
 section "1/5 shell 脚本语法检查"
-for f in scripts/*.sh Daemon/turboguard-daemon.sh; do
-  [[ "$f" == "scripts/test.sh" ]] && continue
-  zsh -n "$f" || fail "语法错误: $f"
+for f in scripts/*.sh tests/*.sh Daemon/*.sh; do
+  /bin/zsh -n "$f" || fail "语法错误: $f"
 done
-pass "所有 shell 脚本语法正确"
+pass "scripts、tests 和 Daemon 的 shell 脚本语法正确"
 
 section "2/5 绝对路径存在性检查"
 ./scripts/check-paths.sh || fail "存在无效的绝对路径"
-pass "所有绝对路径有效"
+pass "Swift 和 shell 源文件引用的系统工具路径有效"
 
 /bin/zsh tests/release.sh || fail "发布流程回归测试失败"
 pass "离线演练、发布拦截、首次发布与同提交重试通过"

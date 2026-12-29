@@ -9,7 +9,7 @@
 
 ## 最重要的五条
 
-1. 三层分离：App 显示、CLI 控制、root daemon 执行；App/CLI 不提权，只有 daemon 碰 KEXT
+1. 三层分离：App 显示、CLI 控制、root daemon 执行；日常控制由 daemon 操作 KEXT，CLI 运维命令按需请求管理员授权
 2. 系统工具一律用绝对路径（macOS 没有 `/bin/printf`）
 3. 版本号单一来源 `VERSION`；改 VERSION 后先 build 再 test
 4. 不引入新的常驻轮询；状态变化用文件写事件通知

@@ -35,7 +35,7 @@ turboguard CLI(控制)┘
 | root daemon | 执行层 | LaunchDaemon 常驻，开机自启 | root，唯一碰 KEXT 的进程 |
 
 **三条铁律**：
-1. **App 和 CLI 不提权**，只读写文件；只有 daemon 操作 KEXT
+1. **日常控制由 daemon 操作 KEXT**。CLI 安装、升级和卸载按需请求管理员权限
 2. **daemon 是状态的唯一权威**——它操作 KEXT 后用 kmutil 校验，把结果写进 state 文件；其他层读文件，不重复查内核
 3. **状态变化靠文件写事件通知**（`DispatchSource`），不是轮询
 
@@ -83,7 +83,7 @@ CLI/                 turboguard 命令行工具
   Embedded.swift     由 build.sh 生成，勿手改
 Daemon/              root daemon 脚本 + LaunchDaemon plist
 scripts/             build / test / release / bootstrap / make-icon / check-paths
-tests/main.swift     32 项单测（不用 XCTest，直接编译运行）
+tests/main.swift     核心逻辑单测（直接编译运行，数量见测试输出）
 docs/                本档案目录
 Resources/           Info.plist + AppIcon.icns
 ```
@@ -94,7 +94,7 @@ Resources/           Info.plist + AppIcon.icns
 
 1. **系统工具一律用绝对路径**（`/usr/bin/printf`、`/bin/sleep` …）。macOS 没有 `/bin/printf`，曾导致 daemon 失效。`check-paths.sh` 会拦截。
 2. **不要引入新的常驻轮询**。状态变化用文件写事件通知。daemon 的轮询间隔若改，同步更新 `BOOT_TICKS/WAKE_TICKS` 的派生计算（120/10/20 秒语义不能变）。
-3. **权限最小化**：App/CLI 不提权；CLI 运维命令用 `sudo -S` 从 stdin 喂密码，不用交互式 sudo（见 [troubleshooting.md](../reference/troubleshooting.md)）。
+3. **权限最小化**：App 和 CLI 日常控制使用文件信箱，CLI 运维命令按需通过 `sudo -S` 授权（见 [troubleshooting.md](../reference/troubleshooting.md)）。
 4. **KEXT ID 三处同值，改时必须全部同步**：`App/Constants.swift` 的 `kextID`（App 状态匹配）、`CLI/main.swift` 的 `kextID`（status 兜底查询与 uninstall 提示）、`Daemon/turboguard-daemon.sh` 的 `KEXT_ID`（daemon 执行 kmutil load/unload）。漏改任一处都会导致行为不一致。
 5. **版本号单一来源**：`VERSION` 文件。不要手改 `Embedded.swift` 或 Info.plist 的版本。
 6. **state 文件原地覆盖**（`>`），不能用 `mv` 替换——inode 变了 App 的监听会失效。

@@ -16,7 +16,12 @@ guard outDir.hasSuffix(".iconset") else {
     fputs("错误: 输出目录名必须以 .iconset 结尾（iconutil 要求）\n", stderr)
     exit(1)
 }
-try? FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+do {
+    try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+} catch {
+    fputs("无法创建 \(outDir): \(error.localizedDescription)\n", stderr)
+    exit(1)
+}
 
 let sizes: [(Int, Bool)] = [
     (16, false), (16, true), (32, false), (32, true),
@@ -104,6 +109,12 @@ for (size, is2x) in sizes {
     let rep = NSBitmapImageRep(cgImage: cg)
     guard let png = rep.representation(using: .png, properties: [:]) else { fputs("PNG 编码失败\n", stderr); exit(1) }
     let name = is2x ? "icon_\(size)x\(size)@2x.png" : "icon_\(size)x\(size).png"
-    try? png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent(name))
+    let file = URL(fileURLWithPath: outDir).appendingPathComponent(name)
+    do {
+        try png.write(to: file, options: .atomic)
+    } catch {
+        fputs("无法写入 \(file.path): \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
 }
 print("iconset 已生成: \(outDir)")
