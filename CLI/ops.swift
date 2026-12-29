@@ -256,8 +256,10 @@ private func stopInstalledApp() throws -> Bool {
 }
 
 // 网络和授权可能跨越另一次完整的维护操作。下载的 CLI 也沿用原请求的起点。
+private let installedComponents = [cliPath, appPath, daemonPath, plistPath]
+
 private func installationSnapshot() -> String {
-    [cliPath, appPath, daemonPath, plistPath].map { path in
+    installedComponents.map { path in
         var info = stat()
         guard lstat(path, &info) == 0 else { return "-" }
         return "\(info.st_dev):\(info.st_ino):\(info.st_birthtimespec.tv_sec):\(info.st_birthtimespec.tv_nsec)"
@@ -274,7 +276,12 @@ private func checkInstallationSnapshot() throws {
 }
 
 private func lockPath(_ path: String) throws -> Int32 {
-    let lock = open(path, O_RDONLY | O_CLOEXEC)
+    var lock = open(path, O_RDONLY | O_CLOEXEC)
+    if lock < 0 && errno == EACCES && path == cliPath {
+        // macOS 的执行描述符也可以 flock，无需先修改待修复 CLI 的权限。
+        lock = open(path, O_EXEC | O_CLOEXEC)
+        if lock < 0 && errno == EACCES { throw InstallError("无法锁定 CLI，请检查其读取或执行权限") }
+    }
     guard lock >= 0 else { throw InstallError("无法打开安装路径 \(path)") }
     var held = stat()
     var current = stat()
@@ -438,17 +445,42 @@ private func checkCurrentInstallation() throws {
     say("已是最新版本 \(version)，无需升级")
 }
 
+private func checkInstallTarget(localApp: String?) throws {
+    if let daemon = try? String(contentsOfFile: daemonPath, encoding: .utf8) {
+        try checkInstallationOwner(daemon)
+    }
+    // 1.1.13 等旧客户端在下载前会创建 tg-upgrade-<UUID>，但没有传递安装快照。
+    let folder = URL(fileURLWithPath: currentCLIPath).deletingLastPathComponent()
+    let prefix = "tg-upgrade-"
+    guard localApp == nil, ProcessInfo.processInfo.environment[snapshotKey] == nil,
+          folder.lastPathComponent.hasPrefix(prefix),
+          UUID(uuidString: String(folder.lastPathComponent.dropFirst(prefix.count))) != nil else { return }
+
+    let fm = FileManager.default
+    let changed = InstallError("旧版升级等待期间安装已发生变化，请重新确认")
+    guard fm.fileExists(atPath: cliPath),
+          let start = try folder.resourceValues(forKeys: [.creationDateKey]).creationDate else {
+        throw changed
+    }
+    for path in installedComponents where fm.fileExists(atPath: path) {
+        let attributes = try fm.attributesOfItem(atPath: path)
+        guard let created = attributes[.creationDate] as? Date, created <= start else { throw changed }
+    }
+}
+
 func opInstall(localApp: String? = nil) throws {
     let directory = NSTemporaryDirectory() + "tg-install-\(UUID().uuidString)"
     try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(atPath: directory) }
     try checkInstallationSnapshot()
+    try checkInstallTarget(localApp: localApp)
     try stageInstall(in: directory, localApp: localApp)
 
     step("请求管理员权限")
     try ensureRoot()
     let locks = try maintenanceLocks()
     defer { for fd in locks { close(fd) } }
+    try checkInstallTarget(localApp: localApp)
     let parents = [daemonPath, cliPath].map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
     try sudoCheck(["/bin/mkdir", "-p"] + parents)
     try activateInstall(from: directory)

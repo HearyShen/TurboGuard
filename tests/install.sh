@@ -120,7 +120,7 @@ set -eu
 base="${0:A:h}"
 out="$argv[-1]"
 [[ "$out" == "$base"/* ]] || exit 2
-if [[ -f "$base/pause" && "$argv[-3]" == */TurboGuard.app.tar.gz ]]; then
+if [[ -f "$base/pause" && ( "$argv[-3]" == */TurboGuard.app.tar.gz || -f "$base/pause-bootstrap" ) ]]; then
   /bin/mv "$base/pause" "$base/paused"
   for _ in {1..400}; do
     [[ -e "$base/paused" ]] || break
@@ -298,7 +298,7 @@ done
 # 第一个安装器在下载中，另一进程先完成切换。旧请求拿到锁时要重查。
 pause_install(){
   /usr/bin/touch "$trial/pause"
-  "$cli" "$@" > "$trial/delayed" 2>&1 &
+  "$@" > "$trial/delayed" 2>&1 &
   delayed=$!
   for _ in {1..200}; do
     [[ -f "$trial/paused" ]] && return 0
@@ -312,7 +312,7 @@ resume_install(){
   if wait "$delayed"; then echo "过期的安装仍然成功" >&2; exit 1; fi
   /usr/bin/grep -q "安装已发生变化" "$trial/delayed"
 }
-pause_install upgrade --expect-version 2.0.0
+pause_install "$cli" upgrade --expect-version 2.0.0
 "$cli" upgrade --expect-version 2.0.0 >/dev/null
 resume_install
 [[ "$("$cli" version)" == 2.0.0 && -f "$trial/running" && ! -f "$installed/old" ]]
@@ -349,6 +349,8 @@ daemon="$trial/usr/local/sbin/turboguard-daemon"
 /bin/cp "$daemon" "$trial/good-daemon"
 /usr/bin/sed 's|^USER_HOME=.*|USER_HOME="/another/user"|' "$trial/good-daemon" > "$daemon"
 expect_failure "原安装用户" "$cli" upgrade
+expect_failure "原安装用户" "$trial/cli-2" install --app "$app"
+expect_failure "原安装用户" "$trial/cli-2" install
 [[ ! -e "$trial/stopped" ]]
 /bin/cp "$trial/good-daemon" "$daemon"
 /bin/rm "$trial/fail-fetch"
@@ -393,6 +395,9 @@ done
   -e 's|/usr/sbin/sysctl -n machdep.cpu.brand_string|/bin/echo Intel|' \
   -e "s|mktemp -d|/usr/bin/mktemp -d \"$trial/tmp/boot.XXXXXX\"|" \
   -e "s|/usr/bin/curl|\"$trial/fetch\"|" \
+  -e "s|/usr/local/|$trial/usr/local/|g" \
+  -e "s|/Applications/|$trial/Applications/|g" \
+  -e "s|/Library/|$trial/Library/|g" \
   -e 's|sudo -v|/usr/bin/true|' \
   -e "s|\$HOME/.local/share/TurboGuard|$trial/legacy|" \
   scripts/bootstrap.sh > "$trial/boot.sh"
@@ -496,7 +501,39 @@ expect_failure "管理员命令失败" "$cli" uninstall
 
 # 卸载完成后放行此前已经开始的下载，安装不能复活。
 "$trial/cli-2" install --app "$app" >/dev/null
-pause_install install
+pause_install "$cli" install
 "$cli" uninstall >/dev/null
 resume_install
 [[ ! -e "$cli" && ! -e "$installed" && ! -e "$support" && ! -e "$trial/running" ]]
+
+# 引导脚本暂停在第一段 CLI 下载，先完成卸载。
+/bin/zsh "$trial/boot.sh" >/dev/null
+/usr/bin/touch "$trial/pause-bootstrap"
+pause_install /bin/zsh "$trial/boot.sh"
+"$cli" uninstall >/dev/null
+resume_install
+/bin/rm "$trial/pause-bootstrap"
+[[ ! -e "$cli" && ! -e "$installed" && ! -e "$support" ]]
+
+# 旧版升级路径没有传入快照。原安装消失或已替换时拒绝该请求。
+old_dir="$trial/tmp/tg-upgrade-C601DE6C-C019-4B48-89DF-47BC43C6B229"
+/bin/mkdir "$old_dir"
+/bin/cp "$trial/cli-2" "$old_dir/turboguard"
+expect_failure "安装已发生变化" "$old_dir/turboguard" install
+"$trial/cli-2" install --app "$app" >/dev/null
+expect_failure "安装已发生变化" "$old_dir/turboguard" install
+
+# 执行权限描述符与普通描述符共享同一把锁。持锁时拒绝操作，释放后可修复和卸载。
+/usr/bin/python3 - "$cli" "$trial/cli-2" <<'PY'
+import fcntl, os, subprocess, sys
+with open(sys.argv[1], 'rb') as installed:
+    fcntl.flock(installed, fcntl.LOCK_EX)
+    os.chmod(sys.argv[1], 0o111)
+    result = subprocess.run([sys.argv[2], 'uninstall'], capture_output=True, text=True)
+    assert result.returncode != 0 and "另一个安装或卸载" in result.stderr
+PY
+"$trial/cli-2" install --app "$app" >/dev/null
+[[ -r "$cli" && -x "$cli" ]]
+/bin/chmod 0111 "$cli"
+"$trial/cli-2" uninstall >/dev/null
+[[ ! -e "$cli" && ! -e "$support" ]]
