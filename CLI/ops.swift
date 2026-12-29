@@ -151,15 +151,93 @@ private func serviceRegistered(_ name: String) throws -> Bool {
     }
 }
 
-private func stopServiceIfLoaded(_ name: String) throws -> Bool {
+// 安装记录只存 UUID。恢复时从固定安装路径推导备份名。
+private let pendingPrefix = ".pending-install-"
+
+private func pendingInstalls() throws -> Set<String> {
+    let fm = FileManager.default
+    var ids = Set<String>()
+    if fm.fileExists(atPath: rootSupport) {
+        for file in try fm.contentsOfDirectory(atPath: rootSupport) where file.hasPrefix(pendingPrefix) {
+            let id = String(file.dropFirst(pendingPrefix.count))
+            if UUID(uuidString: id)?.uuidString == id { ids.insert(id) }
+        }
+    }
+    // 兼容早期版本中断留下的成对备份。孤立文件和自定义备份留给用户。
+    let directory = URL(fileURLWithPath: daemonPath).deletingLastPathComponent().path
+    let prefix = URL(fileURLWithPath: daemonPath).lastPathComponent + ".backup-"
+    if fm.fileExists(atPath: directory) {
+        for file in try fm.contentsOfDirectory(atPath: directory) where file.hasPrefix(prefix) {
+            let id = String(file.dropFirst(prefix.count))
+            if UUID(uuidString: id)?.uuidString == id && fm.fileExists(atPath: plistPath + ".backup-" + id) {
+                ids.insert(id)
+            }
+        }
+    }
+    return ids
+}
+
+// 只在新安装已提交或用户主动卸载时清理中断的备份。失败时保留标记供重试。
+private func finishPendingInstalls() throws {
+    let fm = FileManager.default
+    for id in try pendingInstalls() {
+        let suffix = ".backup-" + id
+        try sudoCheck(["/bin/rm", "-f", daemonPath + suffix, plistPath + suffix])
+        if fm.fileExists(atPath: appPath + suffix) {
+            try fm.removeItem(atPath: appPath + suffix)
+        }
+        let marker = rootSupport + "/" + pendingPrefix + id
+        if fm.fileExists(atPath: marker) { try sudoCheck(["/bin/rmdir", marker]) }
+    }
+}
+
+private func restoreService(_ name: String, plist: String) throws {
+    // bootout 已返回成功时，旧注册项可能仍在注销中。
+    for _ in 0..<8 {
+        if try !serviceRegistered(name) {
+            try loadDaemon(name: name, plist: plist)
+            break
+        }
+        Thread.sleep(forTimeInterval: 0.4)
+    }
+    if name == label && !daemonResponds() {
+        throw InstallError("原服务已登记但未响应，请重试安装")
+    }
+}
+
+private func stopServiceIfLoaded(_ name: String, restoreFrom plist: String? = nil) throws -> Bool {
     guard try serviceRegistered(name) else { return false }
     try sudoCheck(["/bin/launchctl", "bootout", "system/\(name)"])
-    // bootout 返回后，launchd 可能仍在移除任务。
-    for _ in 0..<6 {
-        if try !serviceRegistered(name) { return true }
+    do {
+        for _ in 0..<6 {
+            if try !serviceRegistered(name) { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        throw InstallError("服务 \(name) 仍处于注册状态，请稍后重试")
+    } catch {
+        // 调用方此时还没有机会登记回滚动作。
+        if let plist {
+            do { try restoreService(name, plist: plist) }
+            catch let recovery {
+                throw InstallError("\(error.localizedDescription)，恢复失败: \(recovery.localizedDescription)")
+            }
+        }
+        throw error
+    }
+}
+
+private func stopInstalledApp() throws -> Bool {
+    let executable = appPath + "/Contents/MacOS/TurboGuard"
+    let pattern = "^" + NSRegularExpression.escapedPattern(for: executable) + "([[:space:]]|$)"
+    let stopped = run("/usr/bin/pkill", ["-f", pattern])
+    guard stopped.code == 0 || stopped.code == 1 else { throw InstallError("关闭菜单栏 App 失败") }
+    for _ in 0..<10 {
+        let check = run("/usr/bin/pgrep", ["-f", pattern], capture: true)
+        if check.code == 1 { return stopped.code == 0 }
+        guard check.code == 0 else { throw InstallError("无法查询菜单栏 App") }
         Thread.sleep(forTimeInterval: 0.2)
     }
-    throw InstallError("服务 \(name) 仍处于注册状态，请稍后重试")
+    throw InstallError("菜单栏 App 仍在运行，请退出后重试")
 }
 
 private func maintenanceLock() throws -> Int32 {
@@ -183,22 +261,44 @@ private func maintenanceLock() throws -> Int32 {
 // 先备份和切换组件，最后才提交 CLI 版本。失败时按变更的逆序恢复。
 private func activateInstall(from directory: String) throws {
     let fm = FileManager.default
-    let suffix = ".backup-" + UUID().uuidString
+    let id = UUID().uuidString
+    let suffix = ".backup-" + id
+    let marker = rootSupport + "/" + pendingPrefix + id
     let legacyLabel = "com.local.disable-turbo-boost"
     let legacyPlist = "/Library/LaunchDaemons/\(legacyLabel).plist"
     let legacyDaemon = "/usr/local/sbin/disable-turbo-boost-boot"
     var undo: [() throws -> Void] = []
+    var newServiceStarted = false
+    try sudoCheck(["/bin/mkdir", "-p", marker])
 
     do {
+        let fresh = !fm.fileExists(atPath: daemonPath) && !fm.fileExists(atPath: plistPath)
+        let created = fresh ? [configFile, rootIPC].filter { !fm.fileExists(atPath: $0) } : []
+        let newDirectories = fresh ? [userIPC, userSupport].filter { !fm.fileExists(atPath: $0) } : []
+        undo.append {
+            for path in newDirectories { _ = rmdir(path) }  // 只移除仍为空的目录
+            if !created.isEmpty { try sudoCheck(["/bin/rm", "-rf"] + created) }
+        }
+        try sudoCheck(["/bin/mkdir", "-p", rootIPC])
+        try prepareRootSupport()
+        try prepareSupport()
+
+        if fm.fileExists(atPath: appPath), try stopInstalledApp() {
+            undo.append {
+                if run("/usr/bin/open", [appPath]).code != 0 { throw InstallError("请手动重新打开菜单栏 App") }
+            }
+        }
         step("停止已加载的服务并接管旧方案")
         for (name, plist) in [(label, plistPath), (legacyLabel, legacyPlist)] {
-            if try stopServiceIfLoaded(name) {
-                undo.append { try loadDaemon(name: name, plist: plist) }
+            if try stopServiceIfLoaded(name, restoreFrom: plist) {
+                undo.append { try restoreService(name, plist: plist) }
             }
         }
         for path in [legacyPlist, legacyDaemon] where fm.fileExists(atPath: path) {
-            try sudoCheck(["/bin/mv", path, path + ".disabled"])
-            undo.append { try sudoCheck(["/bin/mv", path + ".disabled", path]) }
+            let original = path + ".disabled"
+            let backup = fm.fileExists(atPath: original) ? original + "-" + id : original
+            try sudoCheck(["/bin/mv", path, backup])
+            undo.append { try sudoCheck(["/bin/mv", backup, path]) }
         }
 
         step("安装 root daemon 与 LaunchDaemon")
@@ -216,17 +316,12 @@ private func activateInstall(from directory: String) throws {
             try sudoCheck(["/usr/bin/install", "-b", "-B", suffix, "-o", "root", "-g", "wheel",
                            "-m", mode, directory + "/" + name, destination])
         }
-        undo.append { _ = try stopServiceIfLoaded(label) }
+        newServiceStarted = true
         try loadDaemon(name: label, plist: plistPath)
         guard daemonResponds() else { throw InstallError("新服务未响应状态请求，安装中止") }
 
         step("安装菜单栏 App 到 /Applications")
         if fm.fileExists(atPath: appPath) {
-            let stopped = run("/usr/bin/pkill", ["-f", "TurboGuard.app/Contents/MacOS/TurboGuard"])
-            if stopped.code == 0 {
-                Thread.sleep(forTimeInterval: 0.3)
-                undo.append { _ = run("/usr/bin/open", [appPath]) }
-            }
             try fm.moveItem(atPath: appPath, toPath: appPath + suffix)
             undo.append { try fm.moveItem(atPath: appPath + suffix, toPath: appPath) }
         }
@@ -235,14 +330,35 @@ private func activateInstall(from directory: String) throws {
         _ = run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", appPath])
         try installCLI()
     } catch {
+        if newServiceStarted {
+            do { _ = try stopServiceIfLoaded(label) }
+            catch let stopError {
+                throw InstallError("\(error.localizedDescription)，无法停止新服务，已保留备份: \(stopError.localizedDescription)")
+            }
+        }
+        var restored = true
         for restore in undo.reversed() {
             do { try restore() }
-            catch { fputs("恢复失败: \(error.localizedDescription)\n", stderr) }
+            catch {
+                restored = false
+                fputs("恢复失败: \(error.localizedDescription)\n", stderr)
+            }
         }
+        if restored { try sudoCheck(["/bin/rmdir", marker]) }
         throw error
     }
-    _ = sudoRun(["/bin/rm", "-f", daemonPath + suffix, plistPath + suffix])
-    try? fm.removeItem(atPath: appPath + suffix)
+    do { try finishPendingInstalls() }
+    catch { throw InstallError("组件已安装，备份清理失败，请重试: \(error.localizedDescription)") }
+}
+
+private func recoverOrCheckInstallation() throws {
+    if sameFile(currentCLIPath, cliPath), try !pendingInstalls().isEmpty {
+        say("检测到未完成的安装，重新验证并完成组件切换")
+        let local = (try? validateApp(at: appPath)) != nil ? appPath : nil
+        try opInstall(localApp: local)
+        return
+    }
+    try checkCurrentInstallation()
 }
 
 private func checkCurrentInstallation() throws {
@@ -270,9 +386,7 @@ func opInstall(localApp: String? = nil) throws {
     let lock = try maintenanceLock()
     defer { close(lock) }
     let parents = [daemonPath, cliPath].map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
-    try sudoCheck(["/bin/mkdir", "-p", rootIPC] + parents)
-    try prepareRootSupport()
-    try prepareSupport()
+    try sudoCheck(["/bin/mkdir", "-p"] + parents)
     try activateInstall(from: directory)
     say("""
     \n安装完成 ✓
@@ -302,7 +416,7 @@ func opUpgrade(expectedVersion: String? = nil) throws {
         }
         if latest == version {
             // 旧版 upgrade 先覆盖系统 CLI，下载中断后 App 可能仍是上一版。
-            return try checkCurrentInstallation()
+            return try recoverOrCheckInstallation()
         }
         if !TurboCore.isRemoteNewer(latest, than: version) {
             say("本地版本 \(version) 不低于远端 \(latest)，跳过升级")
@@ -332,7 +446,7 @@ func opUpgrade(expectedVersion: String? = nil) throws {
         throw InstallError("下载的 CLI 版本校验失败，请重试")
     }
     if downloaded == version {
-        return try checkCurrentInstallation()
+        return try recoverOrCheckInstallation()
     }
     guard TurboCore.isRemoteNewer(downloaded, than: version) else {
         say("本地版本 \(version) 不低于下载版本 \(downloaded)，跳过升级")
@@ -349,14 +463,18 @@ func opUninstall() throws {
     let lock = try maintenanceLock()
     defer { close(lock) }
     step("停止并删除 daemon 与 plist")
-    _ = try stopServiceIfLoaded(label)
+    let stopped = try stopServiceIfLoaded(label, restoreFrom: plistPath)
+    do { _ = try stopInstalledApp() }
+    catch {
+        if stopped { try restoreService(label, plist: plistPath) }
+        throw error
+    }
     try sudoCheck(["/bin/rm", "-f", plistPath, daemonPath])
-    step("关闭并删除菜单栏 App")
-    let stopped = run("/usr/bin/pkill", ["-f", "TurboGuard.app/Contents/MacOS/TurboGuard"])
-    guard stopped.code == 0 || stopped.code == 1 else { throw InstallError("关闭菜单栏 App 失败") }
+    step("删除菜单栏 App")
     if FileManager.default.fileExists(atPath: appPath) {
         try FileManager.default.removeItem(atPath: appPath)
     }
+    try finishPendingInstalls()
     step("删除配置与运行时文件")
     if FileManager.default.fileExists(atPath: userSupport) {
         try FileManager.default.removeItem(atPath: userSupport)
