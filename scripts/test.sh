@@ -182,6 +182,13 @@ if [[ -L "$USER_IPC/cmd-8" ]]; then fail "符号链接命令未被清理"; fi
 if [[ -e "$ROOT_IPC/result-8" ]]; then fail "符号链接命令不应被执行"; fi
 if [[ "$(cat "$TMP/secret")" != $'id=8\ncmd=status' ]]; then fail "符号链接目标被改动"; fi
 
+printf 'AUTO_DISABLE=0' > "$ROOT_SUPPORT/config"
+send_expect "status" "auto=0"
+printf 'AUTO_DISABLE=1\r\n' > "$ROOT_SUPPORT/config"
+send_expect "status" "auto=1"
+printf 'AUTO_WAKE=0' > "$ROOT_SUPPORT/config"
+send_expect "status" "auto=0"
+
 # 6) root 目录下的旧格式配置（daemon 每条命令前重新读取）按 AND 语义
 printf 'AUTO_BOOT=1\nAUTO_WAKE=0\n' > "$ROOT_SUPPORT/config"
 send_expect "status" "auto=0"
@@ -294,11 +301,12 @@ pass "开机时按等待结束时的开关决定是否重载"
 
 # 只执行到期的这一轮，在 sleep 的位置投递命令，避免依赖机器速度。
 /usr/bin/sed -e 's/^while true; do$/for tick in 1; do/' \
-  -e 's|^  /bin/sleep "\$CMD_INTERVAL"$|  /bin/mv "$request" "$USER_IPC/cmd-901"|' \
+  -e 's/^BOOT_FIRE=.*/BOOT_FIRE=1/' -e 's/now=\$SECONDS/now=1/g' \
+  -e 's|^  (( delay > 0 )).*|  /bin/mv "$request" "$USER_IPC/cmd-901"|' \
   "$TMP/boot.sh" > "$TMP/deadline.sh"
 /usr/bin/grep -q '^for tick in 1; do$' "$TMP/deadline.sh" || fail "未能限制测试循环"
-/usr/bin/sed -e 's/^BOOT_DELAY=1$/BOOT_DELAY=99999/' \
-  -e 's/^PENDING_WAKE=0$/PENDING_WAKE=1/' -e 's/^WAKE_FIRE=0$/WAKE_FIRE=1/' \
+/usr/bin/sed -e 's/^BOOT_FIRE=1$/BOOT_FIRE=99999/' \
+  -e 's/^WAKE_FIRE=0$/WAKE_FIRE=1/' \
   "$TMP/deadline.sh" > "$TMP/wake.sh"
 for timer in boot wake; do
   script="$TMP/deadline.sh"
@@ -316,5 +324,7 @@ for timer in boot wake; do
   done
 done
 pass "开机和唤醒最后一轮的开关命令在自动重载前生效"
+/bin/zsh tests/daemon.sh "$TMP" || fail "daemon 异常恢复或定时测试失败"
+pass "过期命令、迁移与同步失败、唤醒重叠和日志回写恢复正确"
 
 printf '\n所有测试通过 ✓\n'
