@@ -157,9 +157,9 @@ func currentKextState(daemonInstalled: Bool) -> Bool? {
     // 手动查询让 daemon 同步刷新菜单栏。预留一次 5 秒轮询和查询时间。
     if daemonInstalled {
         let reply = send("status", timeout: 8)
-        if reply.message.hasPrefix("kext=") {
-            let fields = reply.message.replacingOccurrences(of: " ", with: "\n")
-            return TurboCore.kextLoaded(fromState: fields)
+        if let status = TurboCore.statusReply(ok: reply.ok, message: reply.message) {
+            if let warning = status.warning { fputs("提示: \(warning)\n", stderr) }
+            return status.loaded
         }
     }
     // daemon 未安装或无法响应时，普通用户也可直接查询一次。

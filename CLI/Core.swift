@@ -51,6 +51,19 @@ enum TurboCore {
         }
     }
 
+    /// status 回执中的扩展状态和菜单同步结果需要分别处理。
+    static func statusReply(ok: Bool, message: String) -> (loaded: Bool?, warning: String?)? {
+        let fields = message.split(separator: " ")
+        guard let first = fields.first, ["kext=on", "kext=off", "kext=unknown"].contains(first) else {
+            return nil
+        }
+        let loaded = kextLoaded(fromState: String(first))
+        let detail = fields.dropFirst().drop(while: { $0.hasPrefix("auto=") }).joined(separator: " ")
+        // 扩展查询失败本身也会返回 ok=false，仍然说明 daemon 可以应答。
+        if ok || (loaded == nil && detail.isEmpty) { return (loaded, nil) }
+        return (loaded, detail.isEmpty ? "服务报告状态同步失败" : detail)
+    }
+
     /// 从 result 文本解析回信：编号、是否成功、消息。
     static func parseResult(_ text: String) -> (id: Int?, ok: Bool, message: String) {
         let kv = parseKV(text)
