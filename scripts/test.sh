@@ -64,6 +64,8 @@ pass "单测全部通过"
 
 /bin/zsh tests/install.sh || fail "安装与升级回归测试失败"
 pass "首次安装、本地 App 版本校验、升级中断回滚与重试通过"
+/bin/zsh tests/menu.sh || fail "菜单状态与升级脚本回归失败"
+pass "菜单文件监听、命令目录重建和升级后启动结果正确"
 
 section "5/5 mock daemon 命令通道、旧配置迁移与安全回归测试"
 mkdir -p "$TMP/bin" "$TMP/home/Library/Application Support/TurboGuard/ipc" "$TMP/root"
