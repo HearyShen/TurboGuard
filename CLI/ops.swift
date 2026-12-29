@@ -43,10 +43,25 @@ private func validateApp(at app: String) throws {
     guard bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version else {
         throw InstallError("App 版本必须与 CLI \(version) 一致")
     }
+    let intel = NSNumber(value: NSBundleExecutableArchitectureX86_64)
+    guard bundle.executableArchitectures?.contains(intel) == true,
+          run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app], capture: true).code == 0 else {
+        throw InstallError("App 架构或签名校验失败，请重新获取完整的 Intel 版本")
+    }
+}
+
+private var configuredDaemon: String {
+    Embedded.daemonScript
+        .replacingOccurrences(of: "__USER_HOME__", with: home)
+        .replacingOccurrences(of: "__USER_UID__", with: String(getuid()))
 }
 
 // 先准备整套文件。下载、解包或版本检查失败时，现有服务仍在运行。
 private func stageInstall(in directory: String, localApp: String?) throws {
+    let cpu = run("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"], capture: true)
+    guard cpu.code == 0 && cpu.out.localizedCaseInsensitiveContains("intel") else {
+        throw InstallError("此方案仅适用于 Intel Mac")
+    }
     let app = directory + "/TurboGuard.app"
     if let localApp {
         let source = URL(fileURLWithPath: localApp).resolvingSymlinksInPath().path
@@ -60,10 +75,7 @@ private func stageInstall(in directory: String, localApp: String?) throws {
     }
     try validateApp(at: app)
 
-    let daemonInjected = Embedded.daemonScript
-        .replacingOccurrences(of: "__USER_HOME__", with: home)
-        .replacingOccurrences(of: "__USER_UID__", with: String(getuid()))
-    try daemonInjected.write(toFile: directory + "/daemon", atomically: true, encoding: .utf8)
+    try configuredDaemon.write(toFile: directory + "/daemon", atomically: true, encoding: .utf8)
     try Embedded.plist.write(toFile: directory + "/daemon.plist", atomically: true, encoding: .utf8)
 }
 
@@ -133,13 +145,16 @@ func loadDaemon(name: String, plist: String) throws {
 }
 
 // launchctl 能查询到已登记但已退出的服务。用本次请求的回执确认进程在工作。
-private func daemonResponds() -> Bool {
-    let reply = send("status", timeout: 15)
-    // 查询扩展失败时 daemon 仍会明确回复 kext=unknown。
-    switch reply.message.split(separator: " ").first {
-    case "kext=on", "kext=off", "kext=unknown": return true
-    default: return false
+private func daemonResponds(attempts: Int = 1) -> Bool {
+    for _ in 0..<attempts {
+        let reply = send("status", timeout: 15)
+        // 查询扩展失败时 daemon 仍会明确回复 kext=unknown。
+        switch reply.message.split(separator: " ").first {
+        case "kext=on", "kext=off", "kext=unknown": return true
+        default: continue
+        }
     }
+    return false
 }
 
 private func serviceRegistered(_ name: String) throws -> Bool {
@@ -245,14 +260,28 @@ private func activateInstall(from directory: String) throws {
     try? fm.removeItem(atPath: appPath + suffix)
 }
 
+private func checkInstallationOwner(_ script: String) throws {
+    // 服务只监听安装用户的信箱。其他账户的超时不能作为重装依据。
+    for line in script.split(separator: "\n") {
+        if line.hasPrefix("USER_UID=") && line != "USER_UID=\"\(getuid())\"" ||
+           line.hasPrefix("USER_HOME=") && line != "USER_HOME=\"\(home)\"" {
+            throw InstallError("服务属于其他安装账户，请由原安装用户升级或修复")
+        }
+    }
+}
+
 private func checkCurrentInstallation() throws {
-    let fm = FileManager.default
     if sameFile(currentCLIPath, cliPath) {
-        guard (try? validateApp(at: appPath)) != nil,
-              fm.isExecutableFile(atPath: daemonPath), fm.isReadableFile(atPath: plistPath),
-              daemonResponds() else {
+        let appValid = (try? validateApp(at: appPath)) != nil
+        let daemon = try? String(contentsOfFile: daemonPath, encoding: .utf8)
+        if let daemon { try checkInstallationOwner(daemon) }
+        let plist = try? String(contentsOfFile: plistPath, encoding: .utf8)
+        let filesValid = FileManager.default.isExecutableFile(atPath: daemonPath)
+            && daemon == configuredDaemon && plist == Embedded.plist
+        // 重载最后一次才成功时，加上下一次轮询会超过一次 15 秒探测。
+        if !appValid || !filesValid || !daemonResponds(attempts: 2) {
             say("安装不完整或服务未响应，重试安装 \(version)")
-            try opInstall()
+            try opInstall(localApp: appValid ? appPath : nil)
             return
         }
     }
@@ -285,6 +314,9 @@ func opInstall(localApp: String? = nil) throws {
 }
 
 func opUpgrade(expectedVersion: String? = nil) throws {
+    if let daemon = try? String(contentsOfFile: daemonPath, encoding: .utf8) {
+        try checkInstallationOwner(daemon)
+    }
     // 先检查是否已是最新（不提权、不下载大文件）——只有一行文本文件
     step("检查更新（当前版本 \(version)）")
     let tmpCheck = NSTemporaryDirectory() + "tg-ver-\(UUID().uuidString)"

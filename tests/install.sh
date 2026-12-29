@@ -13,6 +13,7 @@ for file in main.swift ops.swift; do
     -e "s|NSTemporaryDirectory()|\"$trial/tmp/\"|g" \
     -e "s|home + \"/Library/|\"$trial/user/Library/|g" \
     -e 's|send("status", timeout: 15)|send("status", timeout: 2)|' \
+    -e "s|\"/usr/sbin/sysctl\"|\"$trial/cpu\"|g" \
     -e "s|\"/Library/|\"$trial/Library/|g" \
     -e "s|\"/Applications/|\"$trial/Applications/|g" \
     -e "s|\"/usr/local/|\"$trial/usr/local/|g" \
@@ -102,7 +103,11 @@ case "$argv[-3]" in
   *) exit 2 ;;
 esac
 FETCH
-/bin/chmod +x "$trial/admin" "$trial/fetch"
+/bin/cat > "$trial/cpu" <<'CPU'
+#!/bin/zsh
+if [[ -e "$0:h/arm" ]]; then echo Apple; else echo Intel; fi
+CPU
+/bin/chmod +x "$trial/admin" "$trial/fetch" "$trial/cpu"
 
 app="$trial/source/TurboGuard.app"
 cli="$trial/usr/local/bin/turboguard"
@@ -116,6 +121,11 @@ respond_to_status(){
     if [[ -f "$trial/running" ]]; then
       for request in "$requests"/cmd-*(N); do
         /usr/bin/grep -qx 'cmd=status' "$request" || continue
+        if [[ -e "$trial/slow" ]]; then
+          /bin/rm "$trial/slow"
+          /bin/sleep 2.3
+          continue
+        fi
         id="${request##*cmd-}"
         /bin/rm -f "$request"
         printf 'id=%s\nok=false\nmessage=kext=unknown auto=1\n' "$id" > "$support/ipc/result-$id"
@@ -128,7 +138,8 @@ respond_to_status &
 responder=$!
 trap 'kill "$responder" 2>/dev/null || true; wait "$responder" 2>/dev/null || true; /bin/rm -rf "$trial"' EXIT
 /bin/cp Resources/Info.plist "$app/Contents/Info.plist"
-/bin/cp /usr/bin/true "$app/Contents/MacOS/TurboGuard"
+echo 'print("fixture")' > "$trial/fixture.swift"
+/usr/bin/swiftc -target x86_64-apple-macosx13.0 "$trial/fixture.swift" -o "$app/Contents/MacOS/TurboGuard"
 for major in 1 2; do
   /usr/bin/sed "s/static let version = .*/static let version = \"$major.0.0\"/" \
     CLI/Embedded.swift > "$trial/Embedded.swift"
@@ -166,6 +177,10 @@ expect_failure "读取日志失败" "$trial/cli-1" logs
 /bin/rmdir "$trial/log/turboguard.log"
 
 /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.0.0' "$app/Contents/Info.plist"
+/usr/bin/codesign --force --sign - "$app"
+/usr/bin/touch "$trial/arm"
+expect_failure "Intel Mac" "$trial/cli-1" install --app "$app"
+/bin/rm "$trial/arm"
 "$trial/cli-1" install --app "$app" >/dev/null
 [[ -x "$cli" && -x "$trial/usr/local/sbin/turboguard-daemon" && -d "$installed" && -f "$trial/running" ]]
 expect_failure "App 版本" "$trial/cli-2" install --app "$app"
@@ -196,8 +211,16 @@ expect_failure "下载的 CLI 版本校验失败" "$cli" upgrade --expect-versio
 [[ -e "$trial/downloaded" && ! -e "$trial/stopped" ]]
 /bin/rm "$trial/wrong-version"
 
+# 复制中断后仍可能保留可执行位和正确的 Info.plist。
+/bin/cp -R "$app" "$trial/Broken.app"
+: > "$trial/Broken.app/Contents/MacOS/TurboGuard"
+expect_failure "架构或签名" "$cli" install --app "$trial/Broken.app"
+[[ ! -e "$trial/stopped" ]]
+/usr/bin/codesign --verify --deep --strict "$installed"
+
 # 准备 2.0.0。给旧安装加标记，确认失败后恢复的确实是原文件。
 /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 2.0.0' "$app/Contents/Info.plist"
+/usr/bin/codesign --force --sign - "$app"
 /usr/bin/tar -czf "$trial/app.tar.gz" -C "$trial/source" TurboGuard.app
 /usr/bin/touch "$installed/old"
 echo old > "$trial/usr/local/sbin/turboguard-daemon"
@@ -233,6 +256,28 @@ done
 /bin/rm -f "$trial/stopped"
 "$cli" upgrade >/dev/null
 [[ ! -e "$trial/stopped" ]]
+
+# 进程还在时也校验下次启动要用的磁盘文件。仅服务损坏时保留本地 App。
+: > "$installed/Contents/MacOS/TurboGuard"
+"$cli" upgrade >/dev/null
+/usr/bin/codesign --verify --deep --strict "$installed"
+/usr/bin/touch "$trial/fail-fetch"
+for target in "$trial/usr/local/sbin/turboguard-daemon" "$trial/Library/LaunchDaemons/com.local.turboguard.plist"; do
+  : > "$target"
+  "$cli" upgrade >/dev/null
+  [[ -s "$target" ]]
+done
+/bin/rm -f "$trial/stopped"
+/usr/bin/touch "$trial/slow"
+"$cli" upgrade >/dev/null
+[[ ! -e "$trial/slow" && ! -e "$trial/stopped" ]]
+daemon="$trial/usr/local/sbin/turboguard-daemon"
+/bin/cp "$daemon" "$trial/good-daemon"
+/usr/bin/sed 's|^USER_HOME=.*|USER_HOME="/another/user"|' "$trial/good-daemon" > "$daemon"
+expect_failure "原安装用户" "$cli" upgrade
+[[ ! -e "$trial/stopped" ]]
+/bin/cp "$trial/good-daemon" "$daemon"
+/bin/rm "$trial/fail-fetch"
 
 # 旧版缺少版本文件时，无目标版本的升级仍可检查下载的 CLI。
 /bin/rm -f "$trial/downloaded"
