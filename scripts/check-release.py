@@ -10,41 +10,63 @@ def api(repo, path, *options):
     return json.loads(subprocess.check_output(command))
 
 
-def pr_run_at_merge(repo, runs, merged_at):
+def belongs_to_pr(run, pr):
+    # 同一个 SHA 可以先后用于不同 PR。删除分支后 GitHub 可能返回空关联列表。
+    created = run.get("created_at")
+    if not created or not pr["created_at"] <= created <= pr["merged_at"]:
+        return False
+    links = run.get("pull_requests") or []
+    if links:
+        return any(link["number"] == pr["number"] for link in links)
+    head = pr["head"]
+    repo_id = (head.get("repo") or {}).get("id")
+    return (repo_id is not None and (run.get("head_repository") or {}).get("id") == repo_id
+            and run.get("head_branch") == head["ref"])
+
+
+def pr_run_at_merge(repo, runs, pr):
     # 同一次运行重跑后，GitHub 的默认记录指向最新 attempt。
     candidates = []
     for run in runs:
-        while (not run.get("run_started_at") or run["run_started_at"] > merged_at) and run["run_attempt"] > 1:
+        if not belongs_to_pr(run, pr):
+            continue
+        created = run["created_at"]
+        while run["run_attempt"] > 1 and (
+            not run.get("run_started_at") or run["run_started_at"] > pr["merged_at"]
+        ):
             run = api(repo, f"actions/runs/{run['id']}/attempts/{run['run_attempt'] - 1}")
-        if run.get("run_started_at") and run["run_started_at"] <= merged_at:
-            candidates.append(run)
+        started = run.get("run_started_at") or created
+        if pr["created_at"] <= started <= pr["merged_at"]:
+            candidates.append((started, run))
     if not candidates:
-        sys.exit("找不到合入前的 PR CI 记录")
-    return max(candidates, key=lambda run: run["run_started_at"])
+        sys.exit(f"找不到 PR #{pr['number']} 在合入前的 CI 记录")
+    return max(candidates, key=lambda item: item[0])[1]
 
 
-def check_ci(repo, event, sha, merged_at=None):
+def check_ci(repo, event, sha, pr=None):
     query = f"event={event}&head_sha={sha}&per_page=100"
     if event == "push":
         query += "&branch=main"
     runs = api(repo, f"actions/workflows/ci.yml/runs?{query}")["workflow_runs"]
     if not runs:
         sys.exit(f"找不到 {event} CI 记录，提交 {sha}")
-    run = pr_run_at_merge(repo, runs, merged_at) if merged_at else runs[0]
+    run = pr_run_at_merge(repo, runs, pr) if pr else runs[0]
     if run["head_sha"] != sha or run["event"] != event:
         sys.exit(f"{event} CI 与目标提交不匹配")
     if event == "push" and run["head_branch"] != "main":
         sys.exit("请核对 main 分支的 CI 记录")
     if run["status"] != "completed" or run["conclusion"] != "success":
         sys.exit(f"{event} CI 尚未通过，见 {run['html_url']}")
-    if merged_at:
+    if pr:
         path = f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"
         jobs = api(repo, path)["jobs"]
         checks = [job for job in jobs if job["name"] == "Build and test on macOS"]
         if not checks or any(job["head_sha"] != sha or job["conclusion"] != "success"
                              or not job["completed_at"] for job in checks):
             sys.exit("未找到对应提交的成功 macOS 作业")
-        if any(job["completed_at"] > merged_at for job in checks):
+        if any(job["completed_at"] < pr["created_at"] for job in checks):
+            sys.exit("macOS 作业早于本次 PR")
+        if any(job["completed_at"] > pr["merged_at"] for job in checks):
             sys.exit(f"PR CI 在合入后才完成，见 {run['html_url']}")
 
 
@@ -81,7 +103,7 @@ def check_release(repo, tag, commit):
         sys.exit("请从合入 main 的发布 PR 发版")
     pr = merged[0]
     head = pr["head"]["sha"]
-    check_ci(repo, "pull_request", head, pr["merged_at"])
+    check_ci(repo, "pull_request", head, pr)
     check_ci(repo, "push", commit)
 
     # PR 的分支可能已删除。比较 Git 树也能覆盖 squash 合并后的提交。
