@@ -8,11 +8,12 @@ if /usr/bin/grep -Eq '/usr/bin/kmutil|/var/log/|^ROOT_SUPPORT="/Library/' "$tria
 
 /usr/bin/sed -e '/^ensure_dirs$/,/^refresh_state$/d' \
   -e '/^BOOT_FIRE=/,/^log "watcher active/d' -e '/^TICK=0/,$d' \
-  -e 's/now=\$SECONDS/now=$test_now/g' \
+  -e 's/now=\$SECONDS/now=$test_now/g' -e 's/EPOCHSECONDS/test_epoch/g' \
   -e 's|/usr/sbin/sysctl|/usr/bin/false|' -e 's|/usr/bin/pmset|/usr/bin/false|' \
   -e 's|/bin/mv -f "$tmp" "$CONFIG"|/usr/bin/false|' \
   "$trial/daemon.sh" > "$trial/functions.sh"
 source "$trial/functions.sh"
+test_epoch=$EPOCHSECONDS
 
 # 迁移失败时继续应用旧值，含末行无换行。
 /bin/rm -f "$CONFIG"
@@ -36,6 +37,29 @@ handle_commands
 purge_old_results
 [[ ! -f "$ROOT_IPC/result-920" && -f "$ROOT_IPC/result-919" ]]
 
+# 临近超时的操作保持初始状态。若在卸载期间到期，仍执行首次恢复加载。
+(
+  echo loaded > "$trial/tg-test-kext.state"
+  if reload_kext cmd:disable $((test_epoch + 1)); then exit 1; fi
+  [[ "$(<"$trial/kmutil.calls")" == showloaded && "$(<"$STATE_FILE")" == kext=on ]]
+  functions -c change_kext normal_change
+  change_kext(){
+    normal_change "$@" || return 1
+    if [[ "$1" == unload ]]; then test_epoch=$((test_epoch + 5)); fi
+  }
+  : > "$trial/kmutil.calls"
+  reload_kext cmd:disable $((test_epoch + 3))
+  [[ "$(<"$STATE_FILE")" == kext=on ]]
+  [[ "$(/usr/bin/grep -cx unload "$trial/kmutil.calls")" == 1 ]]
+  [[ "$(/usr/bin/grep -cx load "$trial/kmutil.calls")" == 1 ]]
+  # 过期后首次恢复加载若失败，报告真实状态并停止后续重试。
+  : > "$trial/kmutil.calls"
+  /usr/bin/touch "$trial/fail-load"
+  if reload_kext cmd:disable $((test_epoch + 3)); then exit 1; fi
+  /bin/rm "$trial/fail-load"
+  [[ "$(/usr/bin/grep -cx load "$trial/kmutil.calls")" == 1 && "$(<"$STATE_FILE")" == kext=off ]]
+)
+
 # 状态文件暂时不可写。修复后重新同步，并核实关闭自动禁用时只刷新状态。
 STATE_FILE="$ROOT_IPC"
 printf 'id=921\ncmd=disable\n' > "$USER_IPC/cmd-921"
@@ -58,7 +82,7 @@ echo AUTO_DISABLE=1 > "$CONFIG"
 BOOT_FIRE=120
 WAKE_FIRE=0
 NEXT_POLL=100
-LAST_WAKE=sysctl:1
+LAST_SYSCTL=sysctl:1
 test_now=100
 test_marker=sysctl:2
 check_timers
@@ -80,6 +104,32 @@ check_timers
 test_now=171
 check_timers
 [[ "$(/usr/bin/grep -cx load "$trial/kmutil.calls")" == 1 ]]
+
+# 有效的备用来源不应吞掉主来源的变化，也不应将同一次唤醒重复排队。
+record_wake pmset:10:50 180
+record_wake sysctl:4 190
+[[ "$WAKE_FIRE" == 0 ]]
+record_wake pmset:10:50 200
+record_wake sysctl:5 210
+[[ "$WAKE_FIRE" == 230 ]]
+record_wake pmset:11:50 215
+[[ "$WAKE_FIRE" == 230 ]]
+record_wake pmset:12:50 220
+record_wake sysctl:6 225
+[[ "$WAKE_FIRE" == 240 ]]
+
+# 部分回写的文件包含新内容，保存原副本并继续限制活动日志。
+mixed="$trial/mixed.log"
+echo previous > "$mixed.recover"
+echo partial > "$mixed"
+inode="$(/usr/bin/stat -f %i "$mixed")"
+recover_log "$mixed" 2>"$trial/conflict"
+[[ "$(<"$mixed")" == partial && "$(<"$mixed.recover.previous")" == previous ]]
+for i in {1..15}; do echo "new $i"; done >> "$mixed"
+trim_log "$mixed" 5 10 4096
+[[ "$(/usr/bin/wc -l < "$mixed" | /usr/bin/tr -d ' ')" == 5 ]]
+[[ "$(/usr/bin/tail -n 1 "$mixed")" == 'new 15' && "$(<"$mixed.recover.previous")" == previous ]]
+[[ "$(/usr/bin/stat -f %i "$mixed")" == "$inode" && ! -e "$mixed.recover" ]]
 
 # 只在此用例注入回写失败，避免影响前面测试正常写入的日志。
 /usr/bin/sed -n '/^trim_log(){/,/^}/p' "$trial/functions.sh" |
