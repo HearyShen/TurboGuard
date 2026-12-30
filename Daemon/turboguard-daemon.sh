@@ -47,8 +47,10 @@ recover_log(){
   if [[ ! -s "$f" ]]; then
     /bin/cp "$saved" "$f" || return 1
   elif ! /usr/bin/cmp -s "$saved" "$f"; then
-    # 发生部分写入或已有新日志，两份都保留供核对。
-    return 1
+    # 保留最近一次冲突的完整副本，后续裁剪仍可使用 .recover。
+    /bin/mv -f "$saved" "$saved.previous" || return 1
+    /usr/bin/printf 'saved log before incomplete write: %s\n' "$saved.previous" >&2
+    return 0
   fi
   /bin/rm -f "$saved"
 }
@@ -236,12 +238,14 @@ wake_marker(){
       fi
     fi
   fi
-  # 兜底：从 pmset 日志取最后一次 Wake/DarkWake 指纹（仅在拿不到 kern.waketime 时启用）
+  # 仅在主来源不可用时读取实际唤醒时间；Wake Requests 是计划，不是唤醒。
   local wake
-  wake="$(/usr/bin/pmset -g log 2>/dev/null | /usr/bin/grep -E ' Wake | DarkWake ' | /usr/bin/tail -n 1)"
-  [[ -n "$wake" ]] || return 0
-  marker="$(/usr/bin/printf '%s\n' "$wake" | /usr/bin/cksum | /usr/bin/awk '{print $1 ":" $2}')"
-  [[ -n "$marker" ]] && /bin/echo "pmset:$marker"
+  wake="$(/usr/bin/pmset -g log 2>/dev/null | /usr/bin/awk '
+    ($4 == "Wake" || $4 == "DarkWake") && $5 != "Requests" { last = $1 " " $2 " " $3 }
+    END { print last }')"
+  if [[ -n "$wake" ]] && strftime -r -s sec '%Y-%m-%d %H:%M:%S %z' "$wake" 2>/dev/null; then
+    /bin/echo "pmset:$sec"
+  fi
 }
 
 change_kext(){
@@ -253,8 +257,7 @@ change_kext(){
   [[ "$rc" == 0 && "$KEXT_STATE" == "$expected" ]]
 }
 
-unload_kext(){
-  read_kext
+unload_if_loaded(){
   case "$KEXT_STATE" in
     off) return 0 ;;
     on) change_kext unload off "${1:-0}" ;;
@@ -266,21 +269,39 @@ unload_kext(){
 # 重试总耗时应控制在 20s 内（CLI/App 回执超时 45s），避免把失败误报成「守护进程未响应」
 reload_kext(){
   local reason="$1" deadline="${2:-0}" attempt=1
+  local load_deadline="$deadline"
   log "re-disable: $reason"
-  if ! unload_kext "$deadline"; then
+  read_kext
+  if [[ "$KEXT_STATE" == on ]]; then
+    # 卸载和加载各有一秒校验等待。时间不足时保持当前的禁用状态。
+    if (( deadline && EPOCHSECONDS + 2 >= deadline )); then
+      err "not enough time to reload, keeping loaded extension"
+      write_state
+      return 1
+    fi
+    # 即使卸载命令报错，扩展也可能已经卸载。复查失败只补读一次，不重复卸载。
+    load_deadline=0
+    if ! unload_if_loaded "$deadline" && [[ "$KEXT_STATE" == unknown ]]; then
+      read_kext
+    fi
+  fi
+  # 仅确认 off 后允许首次恢复加载跨过期限。未知状态不盲目加载。
+  if [[ "$KEXT_STATE" != off ]]; then
     err "cannot confirm unload, state=$KEXT_STATE"
     write_state
     return 1
   fi
   while (( attempt <= MAX_LOAD_ATTEMPTS )); do
-    (( deadline == 0 || EPOCHSECONDS < deadline )) || break
-    if change_kext load on "$deadline"; then
+    (( load_deadline == 0 || EPOCHSECONDS < load_deadline )) || break
+    if change_kext load on "$load_deadline"; then
       log "KEXT loaded (attempt $attempt)"
       write_state
       return 0
     fi
     err "load attempt $attempt failed, state=$KEXT_STATE"
     [[ "$KEXT_STATE" == off ]] || break
+    load_deadline="$deadline"
+    (( deadline == 0 || EPOCHSECONDS < deadline )) || break
     attempt=$((attempt + 1))
     (( attempt <= MAX_LOAD_ATTEMPTS )) && /bin/sleep 1
   done
@@ -361,7 +382,8 @@ process_cmd_file(){
       if reload_kext "cmd:$cmd" "$deadline"; then msg="睿频已禁用"; else ok=false; msg="禁用失败"; fi
       ;;
     enable)
-      if unload_kext "$deadline"; then msg="睿频已恢复"; else ok=false; msg="恢复失败"; fi
+      read_kext
+      if unload_if_loaded "$deadline"; then msg="睿频已恢复"; else ok=false; msg="恢复失败"; fi
       write_state
       ;;
     set-auto|set-autoboot|set-autowake)
@@ -422,13 +444,35 @@ auto_disable(){
   fi
 }
 
+# sysctl 比较前后两次有效读数。首次切到 pmset 时，不能把刚发生的唤醒当作旧基线。
+LAST_SYSCTL=""
+record_wake(){
+  local current="$1" now="$2" previous="$LAST_SYSCTL"
+  case "$current" in
+    sysctl:<->)
+      LAST_SYSCTL="$current"
+      PMSET_AFTER=$EPOCHSECONDS
+      [[ -n "$previous" && "$previous" != "$current" ]] || return 0 ;;
+    pmset:<->)
+      local wake_time="${current#*:}"
+      (( wake_time > PMSET_AFTER && wake_time <= EPOCHSECONDS )) || return 0
+      PMSET_AFTER=$wake_time
+      LAST_SYSCTL="" ;;  # 主来源恢复时不重复处理同一次唤醒。
+    *) return 0 ;;
+  esac
+  log "wake detected: $current"
+  WAKE_FIRE=$((now + WAKE_DELAY))
+}
+
 # 以经过的秒数计算截止点，处理命令和清理文件的时间也算在内。
 BOOT_FIRE=$((SECONDS + BOOT_DELAY))
 WAKE_FIRE=0
 NEXT_POLL=$((SECONDS + POLL_INTERVAL))
-LAST_WAKE="$(wake_marker)"
+PMSET_AFTER=$EPOCHSECONDS
+initial_marker="$(wake_marker)"
+record_wake "$initial_marker" "$SECONDS"
 log "boot auto-disable check scheduled in ${BOOT_DELAY}s"
-log "watcher active, marker=$LAST_WAKE"
+log "watcher active, marker=$initial_marker"
 
 check_timers(){
   local now=$SECONDS current
@@ -437,14 +481,7 @@ check_timers(){
     current="$(wake_marker)"
     now=$SECONDS
     NEXT_POLL=$((now + POLL_INTERVAL))
-    if [[ -n "$current" && "$current" != "pmset:" && "$current" != "$LAST_WAKE" ]]; then
-      # sysctl 和 pmset 表示不同。只有同一来源的两个有效标记才能判断唤醒。
-      if [[ -n "$LAST_WAKE" && "${current%%:*}" == "${LAST_WAKE%%:*}" ]]; then
-        log "wake detected: $LAST_WAKE -> $current"
-        WAKE_FIRE=$((now + WAKE_DELAY))
-      fi
-      LAST_WAKE="$current"
-    fi
+    record_wake "$current" "$now"
   fi
 
   if (( BOOT_FIRE && now >= BOOT_FIRE )); then

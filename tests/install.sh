@@ -483,9 +483,11 @@ for failure in fail-query fail-stop still-loaded; do
   /bin/rm "$trial/$failure"
 done
 # 运行目录的清理与 CLI 自身的清理都要支持重试。
+/usr/bin/touch "$trial/log/turboguard.log.recover.previous" "$trial/log/turboguard-error.log.recover.previous"
 /usr/bin/touch "$trial/fail-directory"
 expect_failure "管理员命令失败" "$cli" uninstall
 [[ -x "$cli" && -d "$support" ]]
+[[ ! -e "$trial/log/turboguard.log.recover.previous" && ! -e "$trial/log/turboguard-error.log.recover.previous" ]]
 /bin/rm "$trial/fail-directory"
 /usr/bin/touch "$trial/fail-remove"
 expect_failure "管理员命令失败" "$cli" uninstall
