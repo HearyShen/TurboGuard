@@ -81,7 +81,8 @@ JSON
     record="验收通过 $TG_HEAD"
     [[ "$TG_CASE" == stale ]] && record="验收通过 old"
     /bin/cat <<JSON
-[{"number":1, "base":{"ref":"main"}, "head":{"sha":"$TG_HEAD"}, "body":"$record",
+[{"number":1, "base":{"ref":"main"}, "head":{"sha":"$TG_HEAD","ref":"candidate","repo":{"id":42}},
+  "body":"$record","created_at":"2026-01-01",
   "merged_at":"2026-01-02", "merge_commit_sha":"$TG_COMMIT"}]
 JSON
     ;;
@@ -90,10 +91,22 @@ JSON
     state=completed
     attempt=1
     started=2026-01-01
+    created=2026-01-01
+    links='[{"number":1}]'
+    branch=main
+    repo_id=42
     case "$2" in
       *event=pull_request*head_sha=$TG_HEAD*)
         event=pull_request
         sha="$TG_HEAD"
+        branch=candidate
+        case "$TG_CASE" in
+          other-pr) links='[{"number":2}]' ;;
+          old-run) created=2025-12-31 ;;
+          no-links) links='[]' ;;
+          wrong-branch) links='[]'; branch=unrelated ;;
+          wrong-repo) links='[]'; repo_id=43 ;;
+        esac
         [[ "$TG_CASE" == cancelled ]] && result='"cancelled"'
         if [[ "$TG_CASE" == rerun ]]; then
           attempt=2
@@ -112,7 +125,8 @@ JSON
       *) exit 2 ;;
     esac
     /bin/cat <<JSON
-{"workflow_runs":[{"event":"$event", "head_sha":"$sha", "head_branch":"main",
+{"workflow_runs":[{"event":"$event", "head_sha":"$sha", "head_branch":"$branch",
+  "pull_requests":$links, "head_repository":{"id":$repo_id}, "created_at":"$created",
   "id":7, "run_attempt":$attempt, "run_started_at":"$started",
   "status":"$state", "conclusion":$result, "updated_at":"2026-01-03", "html_url":"ci"}]}
 JSON
@@ -126,6 +140,7 @@ JSON
   */actions/runs/7/attempts/1/jobs\?*)
     finished=2026-01-01
     [[ "$TG_CASE" == late ]] && finished=2026-01-03
+    [[ "$TG_CASE" == old-job ]] && finished=2025-12-31
     /bin/cat <<JSON
 {"jobs":[{"name":"Build and test on macOS","head_sha":"$TG_HEAD","conclusion":"success","completed_at":"$finished"}]}
 JSON
@@ -213,6 +228,10 @@ blocked dirty "工作区改动"
 /bin/rm untracked
 blocked tests test-failed
 blocked cancelled "pull_request CI 尚未通过"
+for mismatch in other-pr old-run wrong-branch wrong-repo; do
+  blocked "$mismatch" "找不到 PR #1"
+done
+blocked old-job "作业早于本次 PR"
 blocked late "合入后才完成"
 blocked pending "push CI 尚未通过"
 blocked stale "缺少最终提交的验收记录"
@@ -221,6 +240,7 @@ blocked changed "合入后的文件"
 blocked behind "远端 main 不一致"
 blocked published "已有 Release"
 blocked conflict "指向其他提交"
+run no-links --publish v1.2.3 || failed no-links
 run rerun --publish v1.2.3 || failed rerun
 run publish --publish v1.2.3 || failed publish
 [[ "$(<"$trial/writes")" == $'tag\ncreate' ]] || failed publish
