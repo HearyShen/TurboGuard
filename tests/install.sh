@@ -163,7 +163,7 @@ support="$trial/Library/Application Support/TurboGuard"
 requests="$trial/user/Library/Application Support/TurboGuard/ipc"
 # 分开模拟已向 launchd 注册和能够处理命令。只有运行中的进程返回匹配的回执。
 respond_to_status(){
-  local request id
+  local request id message
   while [[ -d "$trial" ]]; do
     if [[ -f "$trial/running" ]]; then
       # 与 daemon 相同，只读取原子写入完成后的数字文件名。
@@ -176,7 +176,12 @@ respond_to_status(){
         fi
         id="${request##*cmd-}"
         /bin/rm -f "$request"
-        printf 'id=%s\nok=false\nmessage=kext=unknown auto=1\n' "$id" > "$support/ipc/result-$id"
+        if [[ -e "$trial/fail-state" ]] && ! /usr/bin/grep -qx old "$trial/usr/local/sbin/turboguard-daemon"; then
+          message="kext=on auto=1 菜单状态同步失败"
+        else
+          message="kext=unknown auto=1"
+        fi
+        printf 'id=%s\nok=false\nmessage=%s\n' "$id" "$message" > "$support/ipc/result-$id"
       done
     fi
     /bin/sleep 0.05
@@ -279,12 +284,22 @@ for failure in post-fail lag; do
   [[ -e "$trial/stopped" && -e "$trial/running" && -e "$trial/registered" && -e "$installed/old" ]]
   /bin/rm -f "$trial/$failure"
 done
-for failure in fail-fetch fail-service fail-probe fail-cli; do
+# 注册信息一直保留到恢复时的回执等待结束，最后一次复查才看见注销。
+/bin/rm -f "$trial/stopped"
+echo 15 > "$trial/lag"
+expect_failure "升级失败" "$cli" upgrade
+[[ "$(<"$trial/lag")" == 0 && -f "$trial/running" && -f "$trial/registered" && -f "$installed/old" ]]
+/bin/rm "$trial/lag"
+
+for failure in fail-fetch fail-service fail-probe fail-state fail-cli; do
   /bin/rm -f "$trial/stopped"
   /usr/bin/touch "$trial/$failure"
   expect_failure "升级失败" "$cli" upgrade
   if [[ "$failure" == fail-probe ]]; then
     /usr/bin/grep -q "新服务未响应" "$trial/result"
+  fi
+  if [[ "$failure" == fail-state ]]; then
+    /usr/bin/grep -q "菜单状态同步失败" "$trial/result"
   fi
   if [[ "$failure" == fail-fetch ]]; then
     [[ ! -e "$trial/stopped" ]]
@@ -352,6 +367,17 @@ expect_failure "原安装用户" "$cli" upgrade
 [[ ! -e "$trial/stopped" ]]
 /bin/cp "$trial/good-daemon" "$daemon"
 /bin/rm "$trial/fail-fetch"
+
+# 状态可读但菜单同步失败时，保留查询输出并解释异常。同版检查不应重复重装。
+/usr/bin/touch "$trial/fail-state"
+"$cli" status > "$trial/out" 2> "$trial/warning"
+/usr/bin/grep -q "已禁用" "$trial/out"
+/usr/bin/grep -q "菜单状态同步失败" "$trial/warning"
+expect_failure "菜单状态同步失败" "$cli" upgrade
+[[ ! -e "$trial/stopped" && -f "$trial/running" ]]
+/bin/rm "$trial/fail-state"
+"$cli" upgrade >/dev/null
+[[ ! -e "$trial/stopped" ]]
 
 # 旧版缺少版本文件时，无目标版本的升级仍可检查下载的 CLI。
 /bin/rm -f "$trial/downloaded"
@@ -424,6 +450,8 @@ echo old > "$worker"
 /usr/bin/touch "$trial/old-unresponsive"
 expect_failure "恢复失败" "$trial/cli-2" install --app "$app"
 [[ -e "$trial/registered" && ! -e "$trial/running" ]]
+pending=( "$support"/.pending-install-*(N) )
+(( $#pending > 0 ))
 /bin/rm "$trial/old-unresponsive"
 /usr/bin/touch "$trial/running" "$trial/reject-rollback"
 expect_failure "无法停止新服务" "$trial/cli-2" install --app "$app"
@@ -483,9 +511,11 @@ for failure in fail-query fail-stop still-loaded; do
   /bin/rm "$trial/$failure"
 done
 # 运行目录的清理与 CLI 自身的清理都要支持重试。
+/usr/bin/touch "$trial/log/turboguard.log.recover.previous" "$trial/log/turboguard-error.log.recover.previous"
 /usr/bin/touch "$trial/fail-directory"
 expect_failure "管理员命令失败" "$cli" uninstall
 [[ -x "$cli" && -d "$support" ]]
+[[ ! -e "$trial/log/turboguard.log.recover.previous" && ! -e "$trial/log/turboguard-error.log.recover.previous" ]]
 /bin/rm "$trial/fail-directory"
 /usr/bin/touch "$trial/fail-remove"
 expect_failure "管理员命令失败" "$cli" uninstall
