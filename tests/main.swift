@@ -99,6 +99,18 @@ check("kextLoaded 空输入返回 nil") {
     TurboCore.kextLoaded(fromState: "") == nil
 }
 
+check("状态查询区分扩展未知与同步失败") {
+    let reply = TurboCore.statusReply(ok: false, message: "kext=unknown auto=0")
+    return reply != nil && reply?.loaded == nil && reply?.warning == nil
+}
+check("状态查询在同步失败时保留实测状态和原因") {
+    let known = TurboCore.statusReply(ok: false, message: "kext=on auto=0 菜单状态同步失败")
+    let unknown = TurboCore.statusReply(ok: false, message: "kext=unknown auto=1 菜单状态同步失败")
+    return known?.loaded == true && known?.warning == "菜单状态同步失败" &&
+        unknown?.loaded == nil && unknown?.warning == "菜单状态同步失败" &&
+        TurboCore.statusReply(ok: false, message: "超时") == nil
+}
+
 // parseResult
 check("parseResult 成功回信") {
     let r = TurboCore.parseResult("id=42\nok=true\nmessage=睿频已禁用\n")

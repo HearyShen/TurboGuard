@@ -145,15 +145,15 @@ func loadDaemon(name: String, plist: String) throws {
 }
 
 // launchctl 能查询到已登记但已退出的服务。用本次请求的回执确认进程在工作。
-private func daemonResponds(attempts: Int = 1) -> Bool {
+private func daemonResponds(attempts: Int = 1) throws -> Bool {
+    var warning: String?
     for _ in 0..<attempts {
         let reply = send("status", timeout: 15)
-        // 查询扩展失败时 daemon 仍会明确回复 kext=unknown。
-        switch reply.message.split(separator: " ").first {
-        case "kext=on", "kext=off", "kext=unknown": return true
-        default: continue
-        }
+        guard let status = TurboCore.statusReply(ok: reply.ok, message: reply.message) else { continue }
+        guard let detail = status.warning else { return true }
+        warning = detail
     }
+    if let warning { throw InstallError("后台服务已响应，但\(warning)，请检查状态文件后重试") }
     return false
 }
 
@@ -207,38 +207,35 @@ private func finishPendingInstalls() throws {
 }
 
 private func restoreService(_ name: String, plist: String) throws {
-    // bootout 已返回成功时，旧注册项可能仍在注销中。
+    // bootout 成功后注册项可能仍在撤销。回执等待期间也可能刚好完成注销。
     for _ in 0..<8 {
-        if try !serviceRegistered(name) {
-            try loadDaemon(name: name, plist: plist)
-            break
-        }
+        if try !serviceRegistered(name) { break }
         Thread.sleep(forTimeInterval: 0.4)
     }
-    if name == label && !daemonResponds() {
-        throw InstallError("原服务已登记但未响应，请重试安装")
+    if try serviceRegistered(name) {
+        guard name == label else { return }
+        let response = Result { try daemonResponds() }
+        if try serviceRegistered(name) {
+            guard try response.get() else { throw InstallError("原服务仍在登记但未响应，请重试安装") }
+            return
+        }
+    }
+    try loadDaemon(name: name, plist: plist)
+    if name == label, try !daemonResponds() {
+        throw InstallError("原服务重新加载后未响应，请重试安装")
     }
 }
 
-private func stopServiceIfLoaded(_ name: String, restoreFrom plist: String? = nil) throws -> Bool {
-    guard try serviceRegistered(name) else { return false }
+private func stopServiceIfLoaded(_ name: String, didStop: () -> Void = {}) throws {
+    guard try serviceRegistered(name) else { return }
     try sudoCheck(["/bin/launchctl", "bootout", "system/\(name)"])
-    do {
-        for _ in 0..<6 {
-            if try !serviceRegistered(name) { return true }
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-        throw InstallError("服务 \(name) 仍处于注册状态，请稍后重试")
-    } catch {
-        // 调用方此时还没有机会登记回滚动作。
-        if let plist {
-            do { try restoreService(name, plist: plist) }
-            catch let recovery {
-                throw InstallError("\(error.localizedDescription)，恢复失败: \(recovery.localizedDescription)")
-            }
-        }
-        throw error
+    // 复查本身也可能失败。先把恢复责任交给调用方，恢复失败时保留未完成标记。
+    didStop()
+    for _ in 0..<6 {
+        if try !serviceRegistered(name) { return }
+        Thread.sleep(forTimeInterval: 0.2)
     }
+    throw InstallError("服务 \(name) 仍处于注册状态，请稍后重试")
 }
 
 private func stopInstalledApp() throws -> Bool {
@@ -339,7 +336,7 @@ private func activateInstall(from directory: String) throws {
         }
         step("停止已加载的服务并接管旧方案")
         for (name, plist) in [(label, plistPath), (legacyLabel, legacyPlist)] {
-            if try stopServiceIfLoaded(name, restoreFrom: plist) {
+            try stopServiceIfLoaded(name) {
                 undo.append { try restoreService(name, plist: plist) }
             }
         }
@@ -367,7 +364,7 @@ private func activateInstall(from directory: String) throws {
         }
         newServiceStarted = true
         try loadDaemon(name: label, plist: plistPath)
-        guard daemonResponds() else { throw InstallError("新服务未响应状态请求，安装中止") }
+        guard try daemonResponds() else { throw InstallError("新服务未响应状态请求，安装中止") }
 
         step("安装菜单栏 App 到 /Applications")
         if fm.fileExists(atPath: appPath) {
@@ -380,7 +377,7 @@ private func activateInstall(from directory: String) throws {
         try installCLI()
     } catch {
         if newServiceStarted {
-            do { _ = try stopServiceIfLoaded(label) }
+            do { try stopServiceIfLoaded(label) }
             catch let stopError {
                 throw InstallError("\(error.localizedDescription)，无法停止新服务，已保留备份: \(stopError.localizedDescription)")
             }
@@ -429,7 +426,7 @@ private func checkCurrentInstallation() throws {
         let filesValid = FileManager.default.isExecutableFile(atPath: daemonPath)
             && daemon == configuredDaemon && plist == Embedded.plist
         // 重载最后一次才成功时，加上下一次轮询会超过一次 15 秒探测。
-        if !appValid || !filesValid || !daemonResponds(attempts: 2) {
+        if try !appValid || !filesValid || !daemonResponds(attempts: 2) {
             say("安装不完整或服务未响应，重试安装 \(version)")
             try opInstall(localApp: appValid ? appPath : nil)
             return
@@ -533,9 +530,11 @@ func opUninstall() throws {
     let locks = try maintenanceLocks()
     defer { for fd in locks { close(fd) } }
     step("停止并删除 daemon 与 plist")
-    let stopped = try stopServiceIfLoaded(label, restoreFrom: plistPath)
-    do { _ = try stopInstalledApp() }
-    catch {
+    var stopped = false
+    do {
+        try stopServiceIfLoaded(label) { stopped = true }
+        _ = try stopInstalledApp()
+    } catch {
         if stopped { try restoreService(label, plist: plistPath) }
         throw error
     }
