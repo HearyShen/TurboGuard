@@ -238,12 +238,14 @@ wake_marker(){
       fi
     fi
   fi
-  # 兜底：从 pmset 日志取最后一次 Wake/DarkWake 指纹（仅在拿不到 kern.waketime 时启用）
+  # 仅在主来源不可用时读取实际唤醒时间；Wake Requests 是计划，不是唤醒。
   local wake
-  wake="$(/usr/bin/pmset -g log 2>/dev/null | /usr/bin/grep -E ' Wake | DarkWake ' | /usr/bin/tail -n 1)"
-  [[ -n "$wake" ]] || return 0
-  marker="$(/usr/bin/printf '%s\n' "$wake" | /usr/bin/cksum | /usr/bin/awk '{print $1 ":" $2}')"
-  [[ -n "$marker" ]] && /bin/echo "pmset:$marker"
+  wake="$(/usr/bin/pmset -g log 2>/dev/null | /usr/bin/awk '
+    ($4 == "Wake" || $4 == "DarkWake") && $5 != "Requests" { last = $1 " " $2 " " $3 }
+    END { print last }')"
+  if [[ -n "$wake" ]] && strftime -r -s sec '%Y-%m-%d %H:%M:%S %z' "$wake" 2>/dev/null; then
+    /bin/echo "pmset:$sec"
+  fi
 }
 
 change_kext(){
@@ -277,10 +279,14 @@ reload_kext(){
       write_state
       return 1
     fi
-    # 一旦卸载成功，至少尝试加载一次。后续重试仍受原命令期限限制。
+    # 即使卸载命令报错，扩展也可能已经卸载。复查失败只补读一次，不重复卸载。
     load_deadline=0
+    if ! unload_if_loaded "$deadline" && [[ "$KEXT_STATE" == unknown ]]; then
+      read_kext
+    fi
   fi
-  if ! unload_if_loaded "$deadline"; then
+  # 仅确认 off 后允许首次恢复加载跨过期限。未知状态不盲目加载。
+  if [[ "$KEXT_STATE" != off ]]; then
     err "cannot confirm unload, state=$KEXT_STATE"
     write_state
     return 1
@@ -438,19 +444,23 @@ auto_disable(){
   fi
 }
 
-# 两种来源不能直接比较。短暂切换时保留各自的基线，确认事件后再让另一来源重新采样。
+# sysctl 比较前后两次有效读数。首次切到 pmset 时，不能把刚发生的唤醒当作旧基线。
 LAST_SYSCTL=""
-LAST_PMSET=""
 record_wake(){
-  local current="$1" now="$2" previous
+  local current="$1" now="$2" previous="$LAST_SYSCTL"
   case "$current" in
-    sysctl:?*) previous="$LAST_SYSCTL"; LAST_SYSCTL="$current" ;;
-    pmset:?*)  previous="$LAST_PMSET"; LAST_PMSET="$current" ;;
+    sysctl:<->)
+      LAST_SYSCTL="$current"
+      PMSET_AFTER=$EPOCHSECONDS
+      [[ -n "$previous" && "$previous" != "$current" ]] || return 0 ;;
+    pmset:<->)
+      local wake_time="${current#*:}"
+      (( wake_time > PMSET_AFTER && wake_time <= EPOCHSECONDS )) || return 0
+      PMSET_AFTER=$wake_time
+      LAST_SYSCTL="" ;;  # 主来源恢复时不重复处理同一次唤醒。
     *) return 0 ;;
   esac
-  [[ -n "$previous" && "$previous" != "$current" ]] || return 0
-  if [[ "$current" == sysctl:* ]]; then LAST_PMSET=""; else LAST_SYSCTL=""; fi
-  log "wake detected: $previous -> $current"
+  log "wake detected: $current"
   WAKE_FIRE=$((now + WAKE_DELAY))
 }
 
@@ -458,6 +468,7 @@ record_wake(){
 BOOT_FIRE=$((SECONDS + BOOT_DELAY))
 WAKE_FIRE=0
 NEXT_POLL=$((SECONDS + POLL_INTERVAL))
+PMSET_AFTER=$EPOCHSECONDS
 initial_marker="$(wake_marker)"
 record_wake "$initial_marker" "$SECONDS"
 log "boot auto-disable check scheduled in ${BOOT_DELAY}s"

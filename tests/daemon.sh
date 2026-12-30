@@ -9,7 +9,7 @@ if /usr/bin/grep -Eq '/usr/bin/kmutil|/var/log/|^ROOT_SUPPORT="/Library/' "$tria
 /usr/bin/sed -e '/^ensure_dirs$/,/^refresh_state$/d' \
   -e '/^BOOT_FIRE=/,/^log "watcher active/d' -e '/^TICK=0/,$d' \
   -e 's/now=\$SECONDS/now=$test_now/g' -e 's/EPOCHSECONDS/test_epoch/g' \
-  -e 's|/usr/sbin/sysctl|/usr/bin/false|' -e 's|/usr/bin/pmset|/usr/bin/false|' \
+  -e 's|/usr/sbin/sysctl|/usr/bin/false|' -e 's|/usr/bin/pmset -g log|/bin/cat "$trial/pmset.log"|' \
   -e 's|/bin/mv -f "$tmp" "$CONFIG"|/usr/bin/false|' \
   "$trial/daemon.sh" > "$trial/functions.sh"
 source "$trial/functions.sh"
@@ -60,6 +60,33 @@ purge_old_results
   [[ "$(/usr/bin/grep -cx load "$trial/kmutil.calls")" == 1 && "$(<"$STATE_FILE")" == kext=off ]]
 )
 
+# 已卸载，但复查失败或卸载命令报错。只有确认 off 才能恢复加载。
+(
+  functions -c change_kext normal_change
+  change_kext(){
+    if [[ "$1" == unload ]]; then
+      if [[ "$fault" != nonzero ]]; then : > "$trial/fail-showloaded"; fi
+      normal_change "$@" || true
+      if [[ "$fault" == once ]]; then /bin/rm "$trial/fail-showloaded"; fi
+      return 1
+    fi
+    normal_change "$@"
+  }
+  for fault in once nonzero persistent; do
+    echo loaded > "$trial/tg-test-kext.state"
+    : > "$trial/kmutil.calls"
+    if [[ "$fault" == persistent ]]; then
+      if reload_kext cmd:disable; then exit 1; fi
+      [[ "$(<"$STATE_FILE")" == kext=unknown ]]
+      [[ "$(<"$trial/kmutil.calls")" == $'showloaded\nunload\nshowloaded\nshowloaded' ]]
+      /bin/rm "$trial/fail-showloaded"
+    else
+      reload_kext cmd:disable
+      [[ "$(<"$STATE_FILE")" == kext=on && "$(/usr/bin/grep -cx load "$trial/kmutil.calls")" == 1 ]]
+    fi
+  done
+)
+
 # 状态文件暂时不可写。修复后重新同步，并核实关闭自动禁用时只刷新状态。
 STATE_FILE="$ROOT_IPC"
 printf 'id=921\ncmd=disable\n' > "$USER_IPC/cmd-921"
@@ -75,8 +102,32 @@ echo unloaded > "$trial/tg-test-kext.state"
 auto_disable wake
 [[ "$(<"$STATE_FILE")" == kext=off && "$(<"$trial/kmutil.calls")" == showloaded ]]
 
-# 采样失败不触发唤醒。两个任务同轮到期时只执行一次重载。
+# 首次切到 pmset：旧记录和唤醒计划不触发，新事件只触发一次，主来源恢复不重复排队。
+: > "$trial/pmset.log"
 [[ -z "$(wake_marker)" ]]
+(
+  WAKE_FIRE=0
+  test_epoch=1704067200
+  record_wake sysctl:1704067100 100
+  test_epoch=1704067210
+  echo '2024-01-01 07:59:59 +0800 Wake             old' > "$trial/pmset.log"
+  echo '2024-01-01 08:00:01 +0800 Wake Requests    planned' >> "$trial/pmset.log"
+  (
+    record_wake "$(wake_marker)" 110
+    [[ "$WAKE_FIRE" == 0 ]]
+    record_wake sysctl:1704067205 120
+    [[ "$WAKE_FIRE" == 140 ]]
+  )
+  echo '2024-01-01 08:00:05 +0800 DarkWake         new' >> "$trial/pmset.log"
+  [[ "$(wake_marker)" == pmset:1704067205 ]]
+  record_wake "$(wake_marker)" 110
+  [[ "$WAKE_FIRE" == 130 ]]
+  record_wake "$(wake_marker)" 120
+  record_wake sysctl:1704067205 125
+  [[ "$WAKE_FIRE" == 130 ]]
+)
+
+# 两个任务同轮到期时只执行一次重载。
 wake_marker(){ echo "$test_marker"; }
 echo AUTO_DISABLE=1 > "$CONFIG"
 BOOT_FIRE=120
@@ -105,18 +156,20 @@ test_now=171
 check_timers
 [[ "$(/usr/bin/grep -cx load "$trial/kmutil.calls")" == 1 ]]
 
-# 有效的备用来源不应吞掉主来源的变化，也不应将同一次唤醒重复排队。
-record_wake pmset:10:50 180
+# 备用来源持续工作时只接受更新的事件；回到主来源后仍能识别下一次变化。
+record_wake pmset:$((test_epoch - 1)) 180
 record_wake sysctl:4 190
 [[ "$WAKE_FIRE" == 0 ]]
-record_wake pmset:10:50 200
-record_wake sysctl:5 210
+test_epoch=$((test_epoch + 20))
+record_wake pmset:$((test_epoch - 10)) 210
 [[ "$WAKE_FIRE" == 230 ]]
-record_wake pmset:11:50 215
+record_wake pmset:$((test_epoch - 15)) 215
 [[ "$WAKE_FIRE" == 230 ]]
-record_wake pmset:12:50 220
+record_wake pmset:$test_epoch 220
 record_wake sysctl:6 225
 [[ "$WAKE_FIRE" == 240 ]]
+record_wake sysctl:7 230
+[[ "$WAKE_FIRE" == 250 ]]
 
 # 部分回写的文件包含新内容，保存原副本并继续限制活动日志。
 mixed="$trial/mixed.log"
