@@ -1,0 +1,59 @@
+name: 问题报告（Bug）
+description: 使用中遇到异常、报错或与预期不符的行为
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请先看 [排错文档](https://github.com/HearyShen/TurboGuard/blob/main/docs/reference/troubleshooting.md) 与 [常见问题](https://github.com/HearyShen/TurboGuard#常见问题)。
+        安全漏洞请勿公开提交，按 [SECURITY.md](https://github.com/HearyShen/TurboGuard/blob/main/SECURITY.md) 私下报告。
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 发生了什么？你期望发生什么？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 尽量给出最小、可重复的步骤
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: TurboGuard 版本
+      description: 运行 `turboguard version` 的输出
+      placeholder: "1.1.15"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: macOS 版本与机型
+      description: 本项目仅支持 Intel Mac；请写清系统版本与 CPU 型号
+      placeholder: "macOS 15.8.4 / Intel Core i7-9750H"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 状态与日志
+      description: 运行 `turboguard status` 与 `turboguard logs | tail -40` 的输出（请先自行检查是否含敏感信息）
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: 其他补充
+      description: 截图、排查过程或已尝试的临时绕过方式
+    validations:
+      required: false

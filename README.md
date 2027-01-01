@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/HearyShen/TurboGuard/actions/workflows/ci.yml/badge.svg)](https://github.com/HearyShen/TurboGuard/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/HearyShen/TurboGuard)](https://github.com/HearyShen/TurboGuard/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue)](https://github.com/HearyShen/TurboGuard)
+[![Platform](https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Intel-blue)](https://github.com/HearyShen/TurboGuard)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **让 Intel Mac 的睿频乖乖闭嘴——一个菜单栏开关 + 一条命令行。**
@@ -135,6 +135,12 @@ turboguard uninstall                # 彻底卸载，含 CLI 自身，系统无�
 
 点开图标即可看状态、禁用 / 恢复睿频、切换自动禁用、查看日志、检查更新、查看版本（关于 TurboGuard）、从菜单栏退出。
 
+<div align="center">
+
+<img src="docs/assets/menu.png" alt="TurboGuard 菜单栏菜单" width="280">
+
+</div>
+
 - 「关于 TurboGuard <版本>…」弹出 macOS 原生 About 面板（名称、版本、版权）
 - 「检查更新…」在启动时静默检查，每天最多一次。点击菜单会重新查询，选择「立即升级」后，终端会核对你确认的版本并在安装完成后重开 App。如果发布版本已变化，请重新检查更新。
 
@@ -175,9 +181,9 @@ sudo kmutil unload -b com.rugarciap.DisableTurboBoost
 | `App/` | SwiftUI 菜单栏程序 |
 | `CLI/` | `turboguard` 命令行工具（运维 + 控制命令） |
 | `Daemon/` | root daemon 脚本与 LaunchDaemon plist（编译时内嵌进 CLI） |
-| `scripts/` | check-paths / build / release / bootstrap / make-icon |
-| `docs/assets/` | logo、架构图 |
-| `.github/workflows/` | CI |
+| `scripts/` | check-paths / build / release / bootstrap / make-icon / make-social-preview |
+| `docs/assets/` | logo、菜单截图、架构图 |
+| `.github/` | CI、Issue 模板、PR 模板、社交预览图 |
 
 GitHub Release 资产：
 
@@ -225,6 +231,7 @@ GitHub Release 资产：
 | `scripts/test.sh` | 本地跑全部检查与测试 |
 | `scripts/release.sh` | 默认离线演练。维护者按[发布流程](CONTRIBUTING.md#发布)核对验收提交和 CI 后发布 |
 | `scripts/make-icon.swift` | 重新生成 App 图标 |
+| `scripts/make-social-preview.swift` | 重新生成仓库社交预览图（`.github/social-preview.png`） |
 
 ## 常见问题
 
@@ -262,7 +269,7 @@ M 系列没有这套 Intel Turbo Boost KEXT 机制，也没有对应的 `kmutil 
 
 ## 贡献
 
-欢迎 Issue 与 PR。请先读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解分支与发布流程。
+欢迎 Issue 与 PR。请先读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解分支与发布流程；参与即表示同意 [行为准则](CODE_OF_CONDUCT.md)，安全问题请按 [安全策略](SECURITY.md) 私下报告。
 
 ## License
 

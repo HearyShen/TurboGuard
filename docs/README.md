@@ -59,7 +59,7 @@
 
 ### `assets/` — 图片资源
 
-logo、架构图（供根 README 与其他文档引用）。
+logo、菜单截图、架构图（供根 README 与其他文档引用）；仓库社交预览图由 `scripts/make-social-preview.swift` 生成到 `.github/social-preview.png`。
 
 ## 一句话背景
 
