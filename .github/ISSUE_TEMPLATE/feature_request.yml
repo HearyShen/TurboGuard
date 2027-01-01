@@ -1,0 +1,38 @@
+name: 功能建议
+description: 提出新功能、体验改进或文档建议
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索 [已有 Issue](https://github.com/HearyShen/TurboGuard/issues?q=is%3Aissue)，避免重复。
+        本项目追求**简单、可靠、轻量**，请重点说明使用场景与必要性；过于边缘的场景可能被关闭或暂缓。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决什么问题
+      description: 现在是怎么做的，哪里不方便或不够用？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的方案
+      description: 你希望它如何工作？可以写交互、命令或配置示例
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+      description: 现有的命令或菜单项为什么不能满足需求？
+    validations:
+      required: false
+  - type: input
+    id: environment
+    attributes:
+      label: macOS 版本与机型（如适用）
+      placeholder: "macOS 15.8.4 / Intel Core i7-9750H"
+    validations:
+      required: false

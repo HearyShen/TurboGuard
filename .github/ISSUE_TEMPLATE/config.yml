@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用说明与常见问题
+    url: https://github.com/HearyShen/TurboGuard#常见问题
+    about: 安装、用法、卸载与常见问题先看这里
+  - name: 排错与开发文档
+    url: https://github.com/HearyShen/TurboGuard/blob/main/docs/README.md
+    about: 遇到诡异问题、准备提 PR 前先看工程文档
+  - name: 私密报告安全问题
+    url: https://github.com/HearyShen/TurboGuard/security/advisories/new
+    about: 请不要公开提交安全漏洞，按 SECURITY.md 私下报告
